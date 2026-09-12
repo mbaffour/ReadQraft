@@ -24,6 +24,30 @@ const defaultOptions = {
   checksum_read_files: false
 };
 
+// RQ-18: preset buttons now apply option sets instead of doing nothing.
+const PRESETS = [
+  {
+    name: "Illumina short-read default",
+    help: "recommended for most short-read datasets",
+    options: { phred_quality_threshold: 20, quality_trim_window: 4, minimum_read_length: 50, auto_detect_adapters: true, poly_g_trimming: null, poly_x_trimming: false }
+  },
+  {
+    name: "Conservative trimming",
+    help: "keeps more reads",
+    options: { phred_quality_threshold: 15, quality_trim_window: 4, minimum_read_length: 30, auto_detect_adapters: true, poly_g_trimming: null, poly_x_trimming: false }
+  },
+  {
+    name: "Strict trimming",
+    help: "removes more low-quality sequence",
+    options: { phred_quality_threshold: 28, quality_trim_window: 4, minimum_read_length: 75, auto_detect_adapters: true, poly_g_trimming: true, poly_x_trimming: true }
+  },
+  {
+    name: "Adapter-focused cleanup",
+    help: "prioritizes adapter removal",
+    options: { phred_quality_threshold: 10, quality_trim_window: 4, minimum_read_length: 25, auto_detect_adapters: true, poly_g_trimming: null, poly_x_trimming: false }
+  }
+];
+
 function Term({ term, help }) {
   return (
     <span>
@@ -43,6 +67,7 @@ function App() {
   const [results, setResults] = useState(null);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [activePreset, setActivePreset] = useState(null);
 
   useEffect(() => {
     let stopped = false;
@@ -147,10 +172,25 @@ function App() {
   const runnableSamples = upload?.samples?.filter((sample) => sample.status !== "missing-pair") || [];
   const skippedSamples = upload?.samples?.filter((sample) => sample.status === "missing-pair") || [];
   const canRun = runnableSamples.length > 0 && backend.status !== "Backend not available";
+  // Which trimmer will really run: the requested one if it is installed, otherwise
+  // whichever is available. Shown before the run so the engine is never a surprise (RQ-3, RQ-17).
+  const engineLabel = useMemo(() => {
+    const available = (name) => backend.tools?.tools?.some((tool) => tool.name === name && tool.available);
+    const requested = options.trimming_engine.toLowerCase();
+    if (available(requested)) return requested;
+    if (available("fastp")) return "fastp";
+    if (available("cutadapt")) return "cutadapt";
+    return requested;
+  }, [backend, options.trimming_engine]);
+
   const commandPreview = useMemo(() => {
     if (!upload?.samples?.length) return "Upload FASTQ files to preview the selected workflow.";
-    return `fastqc raw reads -> fastp Q${options.phred_quality_threshold}, minimum ${options.minimum_read_length} bp -> FastQC trimmed reads -> MultiQC -> reproducibility ZIP`;
-  }, [upload, options]);
+    const quality = engineLabel === "cutadapt"
+      ? `cutadapt -q ${options.phred_quality_threshold} (3' quality trim)`
+      : `fastp --cut_right --cut_right_window_size ${options.quality_trim_window} --cut_right_mean_quality ${options.phred_quality_threshold}`;
+    const engineNote = engineLabel === options.trimming_engine.toLowerCase() ? "" : ` (${options.trimming_engine} is not installed, so ${engineLabel} will be used)`;
+    return `FastQC raw reads -> ${quality}, minimum ${options.minimum_read_length} bp -> FastQC trimmed reads -> MultiQC -> reproducibility ZIP${engineNote}`;
+  }, [upload, options, engineLabel]);
 
   return (
     <main className="app-shell">
@@ -219,7 +259,18 @@ function App() {
             <button className={mode === "advanced" ? "active" : ""} onClick={() => setMode("advanced")}>Advanced Mode</button>
           </div>
           <div className="preset-row">
-            {["Illumina short-read default [recommended for most short-read datasets]", "Conservative trimming [keeps more reads]", "Strict trimming [removes more low-quality sequence]", "Adapter-focused cleanup [prioritizes adapter removal]"].map((preset) => <button className="preset" key={preset}>{preset}</button>)}
+            {PRESETS.map((preset) => (
+              <button
+                className={`preset${activePreset === preset.name ? " active" : ""}`}
+                key={preset.name}
+                onClick={() => {
+                  setOptions((current) => ({ ...current, ...preset.options }));
+                  setActivePreset(preset.name);
+                }}
+              >
+                {preset.name} <span className="bracket">[{preset.help}]</span>
+              </button>
+            ))}
           </div>
           <Options mode={mode} options={options} setOptions={setOptions} />
           <div className="preview">
@@ -237,7 +288,7 @@ function App() {
         <h2><Activity size={18} /> Progress</h2>
         <div className="progress"><span style={{ width: `${progress}%` }} /></div>
         <div className="steps">
-          {["Checking FASTQ integrity [making sure files look valid]", "Detecting read pairing [matching R1 and R2 files]", "Running raw FastQC [quality check before trimming]", "Running fastp [adapter and quality trimming]", "Running post-trim FastQC [quality check after trimming]", "Running MultiQC [combining reports]", "Generating reproducibility package [saving logs, commands, versions, and checksums]", "Complete"].map((step) => (
+          {["Validating FASTQ files [reading the first records of each file]", "Detecting read pairing [matching R1 and R2 files]", "Running raw FastQC [quality check before trimming]", `Running ${engineLabel} [adapter and quality trimming]`, "Running post-trim FastQC [quality check after trimming]", "Running MultiQC [combining reports]", "Generating reproducibility package [saving logs, commands, versions, and checksums]", "Complete"].map((step) => (
             <div className={events.some((event) => step.startsWith(event.step)) ? "done" : ""} key={step}><CheckCircle2 size={16} /> {step}</div>
           ))}
         </div>
@@ -346,13 +397,22 @@ function Results({ results }) {
         <tbody>{results.samples.map((sample) => <tr key={sample.sample_id}><td>{sample.sample_id}</td><td>{sample.reads_before ?? "not parsed"}</td><td>{sample.reads_after ?? "not parsed"}</td><td>{sample.retention_percent ?? "not parsed"}</td></tr>)}</tbody>
       </table>
       <div className="downloads">
-        <a href={`${apiBase()}${results.downloads.reproducibility_zip}`}><Download size={18} /> Download full reproducibility ZIP</a>
-        <a href={`${apiBase()}${results.downloads.methods_text}`}><FileDown size={18} /> Download methods text</a>
-        <a href={`${apiBase()}${results.downloads.command_log}`}><FileDown size={18} /> Download command log</a>
-        <a href={`${apiBase()}${results.downloads.version_log}`}><FileDown size={18} /> Download version log</a>
+        {[
+          ["reproducibility_zip", "Download full reproducibility ZIP"],
+          ["methods_text", "Download methods text"],
+          ["command_log", "Download command log"],
+          ["version_log", "Download version log"],
+          ["checksums", "Download checksums"]
+        ]
+          .filter(([key]) => results.downloads[key])
+          .map(([key, label]) => (
+            <a key={key} href={`${apiBase()}${results.downloads[key]}`}>
+              {key === "reproducibility_zip" ? <Download size={18} /> : <FileDown size={18} />} {label}
+            </a>
+          ))}
       </div>
       <h3>Methods text</h3>
-      <p className="methods">{results.methods_text}</p>
+      <p className="methods">{results.methods_text || "Methods text generation was turned off for this run."}</p>
       <h3>Report links</h3>
       <div className="downloads">{results.reports.map((report) => <a key={report.url} href={`${apiBase()}${report.url}`}>{report.name}</a>)}</div>
     </section>

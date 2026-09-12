@@ -93,3 +93,5 @@ button.secondary { margin-top: 12px; background: transparent; border: 1px solid 
 .event-problems li.warning { background: #fff4e0; color: #8a5a00; }
 .event-problems li.error { background: #fde5e6; color: var(--bad); }
 .toast.notice { background: var(--warn); bottom: 76px; }
+
+.preset.active { border-color: var(--accent, #2f6f4f); font-weight: 700; }

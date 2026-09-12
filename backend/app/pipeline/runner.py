@@ -12,10 +12,11 @@ from typing import Any
 
 from app import __version__
 from app.config import APP_VERSION, mock_tools_enabled, tool_environment
-from app.models.schemas import DetectedSample, JobEvent, JobStatus, RunOptions, SampleStatus
+from app.models.schemas import DetectedSample, JobEvent, JobStatus, QualityEncoding, RunOptions, SampleStatus
 from app.pipeline.commands import cutadapt_command, describe_trimming, fastp_command, fastqc_command, multiqc_command
 from app.security import ensure_within_directory
 from app.services.projects import create_project, project_root, read_project_state, write_project_state
+from app.services.fastq import inspect_project_reads
 from app.services.samples import detect_samples
 from app.services.tools import missing_required_tools, tools_by_name
 from app.utils.checksums import sha256_file
@@ -106,11 +107,11 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
     root = create_project(project_id)
     command_log: list[dict[str, Any]] = []
     try:
-        await _emit(manager, job_id, "running", "Checking FASTQ integrity", "Checking FASTQ integrity [making sure files look valid]", 5)
+        await _emit(manager, job_id, "running", "Validating FASTQ files", "Validating FASTQ files [reading the first records of each file]", 5)
         raw_files = sorted(p.name for p in (root / "raw").iterdir() if p.is_file())
-        samples = detect_samples(raw_files)
         if not raw_files:
             raise RuntimeError("No FASTQ files were uploaded.")
+        samples = detect_samples(raw_files)
         runnable = [sample for sample in samples if sample.status != SampleStatus.incomplete]
         skipped = [sample for sample in samples if sample.status == SampleStatus.incomplete]
         if not runnable:
@@ -118,6 +119,16 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
                 "No analysable samples. "
                 + " ".join(f"{sample.sample_id}: {' '.join(sample.warnings)}" for sample in skipped)
             )
+
+        inspections = await asyncio.to_thread(
+            inspect_project_reads, [root / "raw" / name for name in raw_files]
+        )
+        broken = [item for item in inspections if not item.ok]
+        if broken:
+            raise RuntimeError(" ".join(item.error for item in broken if item.error))
+        options, encoding_note = _resolve_quality_encoding(options, inspections)
+        if encoding_note:
+            await _emit(manager, job_id, "running", "Validating FASTQ files", encoding_note, 8, level="warning")
 
         tools = tools_by_name()
         trimming_engine = _select_trimming_engine(options.trimming_engine, tools)
@@ -130,7 +141,7 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
                 manager,
                 job_id,
                 "running",
-                "Checking FASTQ integrity",
+                "Validating FASTQ files",
                 f"{MOCK_BANNER}. {MOCK_EXPLANATION}",
                 6,
                 level="warning",
@@ -166,6 +177,17 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
         if not trimming_engine and not use_mock:  # pragma: no cover - guarded above
             raise RuntimeError("No supported trimming engine found [ReadQraft requires fastp or Cutadapt].")
         engine_label = trimming_engine or options.trimming_engine
+        if trimming_engine and options.trimming_engine.lower() != trimming_engine:
+            await _emit(
+                manager,
+                job_id,
+                "running",
+                f"Running {engine_label}",
+                f"{options.trimming_engine} is not available on this computer, so {engine_label} was used instead. "
+                "The methods text and the command log record the engine that actually ran.",
+                40,
+                level="warning",
+            )
         await _emit(manager, job_id, "running", f"Running {engine_label}", f"Running {engine_label} [adapter and quality trimming]", 42)
         for sample in runnable:
             outputs = trimmed_paths(root, sample)
@@ -212,6 +234,17 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
                 encoding="utf-8",
             )
 
+        if not options.keep_intermediate_files and not use_mock:
+            removed = await asyncio.to_thread(_remove_intermediate_files, root)
+            await _emit(
+                manager,
+                job_id,
+                "running",
+                "Running MultiQC",
+                f"Removed {removed} intermediate FastQC archive(s); the HTML reports were kept.",
+                80,
+            )
+
         await _emit(manager, job_id, "running", "Generating reproducibility package", "Saving logs, commands, versions, checksums, and methods text.", 88)
         results = _build_results(root, samples, options, command_log, tools, use_mock, engine_label)
         # Hashing and zipping a whole project can take minutes on real data; both
@@ -233,6 +266,30 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
 
 async def _emit(manager: JobManager, job_id: str, status: str, step: str, message: str, progress: int, sample_id: str | None = None, level: str = "info") -> None:
     await manager.emit(JobEvent(job_id=job_id, status=status, step=step, message=message, progress=progress, sample_id=sample_id, level=level))
+
+
+def _resolve_quality_encoding(options: RunOptions, inspections: list[Any]) -> tuple[RunOptions, str | None]:
+    """Turn quality_encoding="auto" into the encoding actually seen in the reads."""
+    if options.quality_encoding != QualityEncoding.auto:
+        return options, None
+    detected = {item.encoding for item in inspections}
+    if QualityEncoding.phred64 in detected:
+        note = (
+            "These reads look like phred+64 (pre-2011 Illumina). ReadQraft is passing the phred+64 flag "
+            "to the trimmer. If that is wrong, set the quality encoding explicitly in Advanced Mode."
+        )
+        return options.model_copy(update={"quality_encoding": QualityEncoding.phred64}), note
+    return options.model_copy(update={"quality_encoding": QualityEncoding.phred33}), None
+
+
+def _remove_intermediate_files(root: Path) -> int:
+    """Drop the FastQC .zip archives once MultiQC has read them (RQ-16)."""
+    removed = 0
+    for folder in ["qc_raw", "qc_trimmed"]:
+        for path in (root / folder).glob("*.zip"):
+            path.unlink(missing_ok=True)
+            removed += 1
+    return removed
 
 
 def _select_trimming_engine(requested: str, tools: dict[str, Any]) -> str | None:
@@ -408,7 +465,7 @@ def _build_results(root: Path, samples: list[DetectedSample], options: RunOption
             after = parsed.get("summary", {}).get("after_filtering", {}).get("total_reads")
             retention = round((after / before) * 100, 2) if before else None
         sample_rows.append({"sample_id": sample.sample_id, "status": sample.status, "reads_before": before, "reads_after": after, "retention_percent": retention})
-    methods = _methods_text(command_log, tools, engine_used, use_mock)
+    methods = _methods_text(command_log, tools, engine_used, use_mock) if options.generate_methods_text else None
     return {"samples": sample_rows, "methods_text": methods, "mock_mode": use_mock, "commands": command_log, "trimming_engine_used": engine_used}
 
 
@@ -464,12 +521,6 @@ def _write_reproducibility(root: Path, project_id: str, samples: list[DetectedSa
     elif marker.exists():
         marker.unlink()
     (repro / "tool_versions.txt").write_text("\n".join(f"{name}\t{tool.version or 'not available'}\t{tool.path or ''}" for name, tool in tools.items()) + "\n", encoding="utf-8")
-    checksum_lines = ["path\tsha256\tsize_bytes"]
-    for path in sorted(root.rglob("*")):
-        if path.is_file() and path.name != "reproducibility.zip":
-            rel = path.relative_to(root)
-            checksum_lines.append(f"{rel}\t{sha256_file(path)}\t{path.stat().st_size}")
-    (repro / "checksums.tsv").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
     manifest = {
         "project_id": project_id,
         "app": "ReadQraft",
@@ -482,7 +533,11 @@ def _write_reproducibility(root: Path, project_id: str, samples: list[DetectedSa
         "results": results,
     }
     (repro / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    (repro / "methods.txt").write_text(results["methods_text"] + "\n", encoding="utf-8")
+    methods_path = repro / "methods.txt"
+    if results.get("methods_text"):
+        methods_path.write_text(results["methods_text"] + "\n", encoding="utf-8")
+    elif methods_path.exists():
+        methods_path.unlink()
     session_lines = [
         f"OS/platform: {platform.platform()}",
         f"Python: {platform.python_version()}",
@@ -491,6 +546,25 @@ def _write_reproducibility(root: Path, project_id: str, samples: list[DetectedSa
     ]
     (repro / "session_info.txt").write_text("\n".join(session_lines) + "\n", encoding="utf-8")
     (root / "logs" / "commands.json").write_text(json.dumps(command_log, indent=2), encoding="utf-8")
+
+    checksums_path = repro / "checksums.tsv"
+    if options.generate_checksums:
+        # Read files are hashed only on request: hashing 60 GB of raw and trimmed
+        # FASTQ used to happen on every run, unconditionally (RQ-10, RQ-16).
+        folders = ["reports", "logs", "multiqc", "reproducibility"]
+        if options.checksum_read_files:
+            folders = ["raw", "trimmed", *folders]
+        checksum_lines = ["path\tsha256\tsize_bytes"]
+        for folder in folders:
+            for path in sorted((root / folder).rglob("*")):
+                if path.is_file() and path.name not in {"reproducibility.zip", "checksums.tsv"}:
+                    rel = path.relative_to(root)
+                    checksum_lines.append(f"{rel}\t{sha256_file(path)}\t{path.stat().st_size}")
+        if not options.checksum_read_files:
+            checksum_lines.append("# raw/ and trimmed/ were not hashed; tick 'checksum read files' to include them.")
+        checksums_path.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+    elif checksums_path.exists():
+        checksums_path.unlink()
 
 
 def _zip_reproducibility(root: Path) -> Path:
@@ -521,10 +595,15 @@ def project_results(project_id: str) -> dict[str, Any]:
         "samples": results.get("samples", []),
         "reports": reports,
         "downloads": {
-            "reproducibility_zip": f"/api/projects/{project_id}/download",
-            "methods_text": f"/api/projects/{project_id}/files/reproducibility/methods.txt",
-            "command_log": f"/api/projects/{project_id}/files/reproducibility/commands.txt",
-            "version_log": f"/api/projects/{project_id}/files/reproducibility/tool_versions.txt",
-        },
+            name: f"/api/projects/{project_id}/files/reproducibility/{filename}"
+            for name, filename in [
+                ("methods_text", "methods.txt"),
+                ("command_log", "commands.txt"),
+                ("version_log", "tool_versions.txt"),
+                ("checksums", "checksums.tsv"),
+            ]
+            if (root / "reproducibility" / filename).exists()
+        }
+        | ({"reproducibility_zip": f"/api/projects/{project_id}/download"} if (root / "reproducibility.zip").exists() else {}),
         "methods_text": methods_path.read_text(encoding="utf-8") if methods_path.exists() else None,
     }

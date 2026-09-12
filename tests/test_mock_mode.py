@@ -130,3 +130,58 @@ def test_run_fails_when_no_sample_is_analysable(tmp_path, monkeypatch):
     events = _run(project_id, RunOptions())
     assert events[-1].status == "failed"
     assert "No analysable samples" in events[-1].message
+
+
+def test_a_truncated_fastq_fails_the_validation_step(tmp_path, monkeypatch):
+    """RQ-19: the step that says it validates must actually validate."""
+    project_id = _prepare_project(tmp_path, monkeypatch)
+    monkeypatch.setenv("READQRAFT_ALLOW_MOCK_TOOLS", "1")
+    monkeypatch.setattr(runner_module, "tools_by_name", lambda: _tools(False))
+    (tmp_path / "projects" / project_id / "raw" / "S1_R1.fastq.gz").write_bytes(b"\x1f\x8b\x08\x00garbage")
+
+    events = _run(project_id, RunOptions())
+    assert events[-1].status == "failed"
+    assert "S1_R1.fastq.gz" in events[-1].message
+
+
+def test_phred64_reads_produce_a_warning(tmp_path, monkeypatch):
+    """RQ-13."""
+    project_id = _prepare_project(tmp_path, monkeypatch)
+    monkeypatch.setenv("READQRAFT_ALLOW_MOCK_TOOLS", "1")
+    monkeypatch.setattr(runner_module, "tools_by_name", lambda: _tools(False))
+    root = tmp_path / "projects" / project_id
+    for name in ["S1_R1.fastq.gz", "S1_R2.fastq.gz"]:
+        with gzip.open(root / "raw" / name, "wt") as handle:
+            handle.write("@r1\nACGTACGT\n+\nhhhhhhhh\n")
+
+    events = _run(project_id, RunOptions())
+    assert any("phred+64" in event.message for event in events)
+
+
+def test_checksums_skip_read_files_by_default(tmp_path, monkeypatch):
+    """RQ-10 / RQ-16."""
+    project_id = _prepare_project(tmp_path, monkeypatch)
+    monkeypatch.setenv("READQRAFT_ALLOW_MOCK_TOOLS", "1")
+    monkeypatch.setattr(runner_module, "tools_by_name", lambda: _tools(False))
+    _run(project_id, RunOptions())
+    text = (tmp_path / "projects" / project_id / "reproducibility" / "checksums.tsv").read_text()
+    assert "raw/S1_R1.fastq.gz" not in text
+    assert "reproducibility/manifest.json" in text
+
+    _run(project_id, RunOptions(checksum_read_files=True))
+    text = (tmp_path / "projects" / project_id / "reproducibility" / "checksums.tsv").read_text()
+    assert "raw/S1_R1.fastq.gz" in text
+
+
+def test_methods_and_checksums_can_be_turned_off(tmp_path, monkeypatch):
+    """RQ-16: the option checkboxes are read by the backend."""
+    project_id = _prepare_project(tmp_path, monkeypatch)
+    monkeypatch.setenv("READQRAFT_ALLOW_MOCK_TOOLS", "1")
+    monkeypatch.setattr(runner_module, "tools_by_name", lambda: _tools(False))
+    _run(project_id, RunOptions(generate_methods_text=False, generate_checksums=False))
+    repro = tmp_path / "projects" / project_id / "reproducibility"
+    assert not (repro / "methods.txt").exists()
+    assert not (repro / "checksums.tsv").exists()
+    results = project_results(project_id)
+    assert results["methods_text"] is None
+    assert "methods_text" not in results["downloads"]
