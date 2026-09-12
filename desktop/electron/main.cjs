@@ -42,6 +42,18 @@ function toolEnvironment() {
   return null;
 }
 
+function backendLogPath() {
+  return path.join(app.getPath("userData"), "logs", "backend.log");
+}
+
+function backendLogTail(lines = 20) {
+  try {
+    return fs.readFileSync(backendLogPath(), "utf8").split(/\r?\n/).slice(-lines).join("\n");
+  } catch {
+    return "(no backend log was written)";
+  }
+}
+
 function startBackend(port) {
   const toolEnv = process.env.READQRAFT_TOOL_ENV || toolEnvironment();
   const env = {
@@ -66,6 +78,23 @@ function startBackend(port) {
       env,
       stdio: "pipe"
     });
+  }
+  // console=False in the PyInstaller spec means a backend that fails to start
+  // would otherwise produce no diagnostics at all (RQ-29).
+  try {
+    fs.mkdirSync(path.dirname(backendLogPath()), { recursive: true });
+    fs.writeFileSync(backendLogPath(), `ReadQraft backend started ${new Date().toISOString()}\n`);
+    const append = (chunk) => {
+      try {
+        fs.appendFileSync(backendLogPath(), chunk);
+      } catch {
+        // logging must never break the app
+      }
+    };
+    backendProcess.stdout?.on("data", append);
+    backendProcess.stderr?.on("data", append);
+  } catch {
+    // logging must never break the app
   }
   backendProcess.on("exit", (code) => {
     if (code !== 0 && !app.isQuitting) {
@@ -94,7 +123,10 @@ async function createWindow() {
   try {
     await waitForBackend(port);
   } catch (error) {
-    dialog.showErrorBox("ReadQraft backend did not start", `${error.message}\n\nOpen docs/troubleshooting.md for setup help.`);
+    dialog.showErrorBox(
+      "ReadQraft backend did not start",
+      `${error.message}\n\nLast lines of ${backendLogPath()}:\n${backendLogTail()}\n\nOpen docs/troubleshooting.md for setup help.`
+    );
   }
 
   const win = new BrowserWindow({
