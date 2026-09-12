@@ -19,6 +19,9 @@ class ToolStatus(BaseModel):
     available: bool
     version: str | None = None
     path: str | None = None
+    # The argv prefix that was successfully probed, and that the pipeline reuses
+    # verbatim, so a tool is never probed one way and executed another.
+    invocation: list[str] = Field(default_factory=list)
     required: bool = True
     message: str | None = None
 

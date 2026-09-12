@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from app import __version__
-from app.config import APP_VERSION, apply_tool_environment, mock_tools_enabled
+from app.config import APP_VERSION, mock_tools_enabled, tool_environment
 from app.models.schemas import DetectedSample, JobEvent, JobStatus, RunOptions, SampleStatus
 from app.pipeline.commands import cutadapt_command, describe_trimming, fastp_command, fastqc_command, multiqc_command
 from app.security import ensure_within_directory
@@ -105,7 +105,7 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
         for sample in samples:
             for filename in [sample.r1_file, sample.r2_file]:
                 if filename:
-                    await _run_or_mock(fastqc_command(root / "raw" / filename, root / "qc_raw", options.threads), root, command_log, use_mock, sample.sample_id)
+                    await _run_or_mock(fastqc_command(root / "raw" / filename, root / "qc_raw", options.threads, _exe(tools, "fastqc")), root, command_log, use_mock, sample.sample_id)
 
         if not trimming_engine and not use_mock:  # pragma: no cover - guarded above
             raise RuntimeError("No supported trimming engine found [ReadQraft requires fastp or Cutadapt].")
@@ -113,20 +113,20 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
         await _emit(manager, job_id, "running", f"Running {engine_label}", f"Running {engine_label} [adapter and quality trimming]", 42)
         for sample in samples:
             if engine_label == "cutadapt":
-                await _run_or_mock(cutadapt_command(sample, root, options), root, command_log, use_mock, sample.sample_id)
+                await _run_or_mock(cutadapt_command(sample, root, options, _exe(tools, "cutadapt")), root, command_log, use_mock, sample.sample_id)
                 if not use_mock:
                     _write_cutadapt_summary(root, sample, options)
             else:
-                await _run_or_mock(fastp_command(sample, root, options), root, command_log, use_mock, sample.sample_id)
+                await _run_or_mock(fastp_command(sample, root, options, _exe(tools, "fastp")), root, command_log, use_mock, sample.sample_id)
             if use_mock:
                 _write_mock_trimmed_files(root, sample)
 
         await _emit(manager, job_id, "running", "Running post-trim FastQC", "Running post-trim FastQC [quality check after trimming]", 62)
         for fastq in sorted((root / "trimmed").glob("*.fastq.gz")):
-            await _run_or_mock(fastqc_command(fastq, root / "qc_trimmed", options.threads), root, command_log, use_mock, fastq.stem)
+            await _run_or_mock(fastqc_command(fastq, root / "qc_trimmed", options.threads, _exe(tools, "fastqc")), root, command_log, use_mock, fastq.stem)
 
         await _emit(manager, job_id, "running", "Running MultiQC", "Running MultiQC [combining reports]", 76)
-        await _run_or_mock(multiqc_command(root), root, command_log, use_mock, None)
+        await _run_or_mock(multiqc_command(root, _exe(tools, "multiqc")), root, command_log, use_mock, None)
         if use_mock:
             (root / "multiqc" / "multiqc_report.html").write_text(
                 "<html><body><h1>" + MOCK_BANNER + "</h1><p>" + MOCK_EXPLANATION + "</p></body></html>",
@@ -167,15 +167,20 @@ def _select_trimming_engine(requested: str, tools: dict[str, Any]) -> str | None
     return None
 
 
+def _exe(tools: dict[str, Any], name: str) -> list[str] | None:
+    """The argv prefix that check_tool() proved works for this tool."""
+    tool = tools.get(name)
+    return list(tool.invocation) if tool and tool.invocation else None
+
+
 async def _run_or_mock(cmd: list[str], root: Path, command_log: list[dict[str, Any]], use_mock: bool, sample_id: str | None) -> None:
-    apply_tool_environment()
     started = datetime.now(timezone.utc).isoformat()
     entry: dict[str, Any] = {"command": cmd, "sample_id": sample_id, "started_at": started, "mock": use_mock}
     if use_mock:
         entry.update({"return_code": 0, "stdout": "Development mock mode: command was not executed.", "stderr": "", "finished_at": datetime.now(timezone.utc).isoformat()})
         command_log.append(entry)
         return
-    proc = await asyncio.to_thread(subprocess.run, cmd, cwd=str(root), capture_output=True, text=True, check=False)
+    proc = await asyncio.to_thread(subprocess.run, cmd, cwd=str(root), capture_output=True, text=True, check=False, env=tool_environment())
     entry.update({"return_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr, "finished_at": datetime.now(timezone.utc).isoformat()})
     command_log.append(entry)
     if proc.returncode != 0:
@@ -249,7 +254,7 @@ def _build_results(root: Path, samples: list[DetectedSample], options: RunOption
 def _trimming_command(command_log: list[dict[str, Any]], engine_used: str) -> list[str] | None:
     for entry in command_log:
         cmd = entry.get("command") or []
-        if any(part == engine_used or part.endswith(f"/{engine_used}") or part.endswith(f"\\{engine_used}") for part in cmd[:3]):
+        if any(Path(part).name.split(".")[0] == engine_used for part in cmd[:3]):
             return cmd
     return None
 

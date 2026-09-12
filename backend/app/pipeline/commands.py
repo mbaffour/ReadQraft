@@ -17,8 +17,8 @@ FASTP_FILTER_QUALITY = 15
 FASTP_FILTER_UNQUALIFIED_PERCENT = 40
 
 
-def fastqc_command(input_file: Path, output_dir: Path, threads: int) -> list[str]:
-    return ["fastqc", str(input_file), "-o", str(output_dir), "--threads", str(threads)]
+def fastqc_command(input_file: Path, output_dir: Path, threads: int, executable: list[str] | None = None) -> list[str]:
+    return [*(executable or ["fastqc"]), str(input_file), "-o", str(output_dir), "--threads", str(threads)]
 
 
 def adapter_pair(options: RunOptions, engine: str) -> tuple[str | None, str | None]:
@@ -30,7 +30,7 @@ def adapter_pair(options: RunOptions, engine: str) -> tuple[str | None, str | No
     return None, None
 
 
-def fastp_command(sample: DetectedSample, root: Path, options: RunOptions) -> list[str]:
+def fastp_command(sample: DetectedSample, root: Path, options: RunOptions, executable: list[str] | None = None) -> list[str]:
     raw = root / "raw"
     trimmed = root / "trimmed"
     reports = root / "reports"
@@ -38,7 +38,7 @@ def fastp_command(sample: DetectedSample, root: Path, options: RunOptions) -> li
     paired = sample.status == SampleStatus.paired and bool(sample.r2_file)
     r1_output = trimmed / (f"{base}_R1.trimmed.fastq.gz" if paired else f"{base}.trimmed.fastq.gz")
     cmd = [
-        "fastp",
+        *(executable or ["fastp"]),
         "-i",
         str(raw / sample.r1_file),
         "-o",
@@ -138,7 +138,7 @@ def describe_trimming(cmd: list[str]) -> str:
     The methods paragraph is rendered from this, i.e. from the argv that was
     executed, so it can never drift away from the run (RQ-2).
     """
-    engine = "cutadapt" if any(part.endswith("cutadapt") or part == "cutadapt" for part in cmd[:3]) else cmd[0]
+    engine = "cutadapt" if any(Path(part).name.split(".")[0] == "cutadapt" for part in cmd[:3]) else "fastp"
     parts: list[str] = []
     if engine == "fastp":
         if "--detect_adapter_for_pe" in cmd:

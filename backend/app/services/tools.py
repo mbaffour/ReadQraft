@@ -3,7 +3,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 
-from app.config import apply_tool_environment, mock_tools_enabled
+from app.config import mock_tools_enabled, python_executable, tool_environment, tool_search_path
 from app.models.schemas import ToolStatus
 
 TOOL_VERSION_ARGS = {
@@ -12,6 +12,10 @@ TOOL_VERSION_ARGS = {
     "multiqc": ["--version"],
     "cutadapt": ["--version"],
 }
+
+# Tools that are also importable Python modules, used only as a fallback when no
+# console script is on PATH.
+MODULE_FALLBACKS = {"multiqc", "cutadapt"}
 
 CORE_REQUIRED_TOOLS = {"fastqc", "multiqc"}
 TRIMMING_TOOLS = {"fastp", "cutadapt"}
@@ -22,27 +26,46 @@ INSTALL_HINT = (
 )
 
 
+def tool_invocations(name: str) -> list[list[str]]:
+    """Candidate argv prefixes for a tool, most preferred first.
+
+    check_tool() probes these and records the one that worked, and the pipeline
+    runs that same prefix - so a tool can never be probed one way and executed
+    another (RQ-8).
+    """
+    candidates: list[list[str]] = []
+    path = shutil.which(name, path=tool_search_path())
+    if path:
+        candidates.append([path])
+    if name in MODULE_FALLBACKS:
+        candidates.append([python_executable(), "-m", name])
+    return candidates
+
+
 def check_tool(name: str) -> ToolStatus:
     """Probe a single tool. The ``required`` flag is applied by ``check_tools``."""
-    apply_tool_environment()
-    path = shutil.which(name)
-    if not path:
-        return ToolStatus(name=name, available=False, required=False)
-    try:
-        proc = subprocess.run([path, *TOOL_VERSION_ARGS[name]], capture_output=True, text=True, timeout=10, check=False)
+    env = tool_environment()
+    version_args = TOOL_VERSION_ARGS[name]
+    last_message: str | None = None
+    for invocation in tool_invocations(name):
+        try:
+            proc = subprocess.run([*invocation, *version_args], capture_output=True, text=True, timeout=30, check=False, env=env)
+        except Exception as exc:  # pragma: no cover - defensive only
+            last_message = f"Version check failed: {exc}"
+            continue
         output = (proc.stdout or proc.stderr).strip()
         if proc.returncode != 0:
-            return ToolStatus(
-                name=name,
-                available=False,
-                path=path,
-                required=False,
-                message=f"Found executable, but version check failed: {output.splitlines()[0] if output else 'no output'}",
-            )
-        version = output.splitlines()[0] if output else None
-    except Exception as exc:  # pragma: no cover - defensive only
-        return ToolStatus(name=name, available=True, path=path, required=False, message=f"Version check failed: {exc}")
-    return ToolStatus(name=name, available=True, version=version, path=path, required=False)
+            last_message = f"Found {invocation[0]}, but the version check failed: {output.splitlines()[0] if output else 'no output'}"
+            continue
+        return ToolStatus(
+            name=name,
+            available=True,
+            version=output.splitlines()[0] if output else None,
+            path=invocation[0],
+            invocation=invocation,
+            required=False,
+        )
+    return ToolStatus(name=name, available=False, required=False, message=last_message)
 
 
 def _apply_requirements(items: list[ToolStatus]) -> list[ToolStatus]:
