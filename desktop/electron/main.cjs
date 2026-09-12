@@ -1,10 +1,13 @@
 const { app, BrowserWindow, dialog } = require("electron");
 const { execFileSync, spawn } = require("child_process");
+const crypto = require("crypto");
 const fs = require("fs");
 const net = require("net");
 const path = require("path");
 
 let backendProcess = null;
+// Per-launch shared secret so other local processes cannot drive the API (RQ-24).
+const apiToken = crypto.randomBytes(24).toString("hex");
 
 function findFreePort() {
   return new Promise((resolve, reject) => {
@@ -44,6 +47,7 @@ function startBackend(port) {
   const env = {
     ...process.env,
     READQRAFT_PORT: String(port),
+    READQRAFT_API_TOKEN: apiToken,
     // Never turn mock mode on for an end user. A missing tool environment must
     // surface as a clear "required tool not found" error, not as fabricated output.
     // Only a developer who exported READQRAFT_ALLOW_MOCK_TOOLS=1 gets mock mode.
@@ -104,7 +108,7 @@ async function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      additionalArguments: [`--readqraft-api=http://127.0.0.1:${port}`]
+      additionalArguments: [`--readqraft-api=http://127.0.0.1:${port}`, `--readqraft-token=${apiToken}`]
     }
   });
 

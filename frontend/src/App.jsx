@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Activity, Archive, Beaker, CheckCircle2, Download, FileDown, Play, Square, Trash2, UploadCloud, Wrench } from "lucide-react";
-import { api, apiBase } from "./api/client";
+import { api, apiBase, withToken } from "./api/client";
 import "./styles/main.css";
 
 const defaultOptions = {
@@ -132,7 +132,7 @@ function App() {
       return;
     }
     setJob(response);
-    const source = new EventSource(`${apiBase()}/api/jobs/${response.job_id}/events`);
+    const source = new EventSource(`${apiBase()}${withToken(`/api/jobs/${response.job_id}/events`)}`);
     source.onmessage = async (message) => {
       const event = JSON.parse(message.data);
       setEvents((current) => [...current, event]);
@@ -406,7 +406,7 @@ function Results({ results }) {
         ]
           .filter(([key]) => results.downloads[key])
           .map(([key, label]) => (
-            <a key={key} href={`${apiBase()}${results.downloads[key]}`}>
+            <a key={key} href={`${apiBase()}${withToken(results.downloads[key])}`}>
               {key === "reproducibility_zip" ? <Download size={18} /> : <FileDown size={18} />} {label}
             </a>
           ))}
@@ -414,7 +414,7 @@ function Results({ results }) {
       <h3>Methods text</h3>
       <p className="methods">{results.methods_text || "Methods text generation was turned off for this run."}</p>
       <h3>Report links</h3>
-      <div className="downloads">{results.reports.map((report) => <a key={report.url} href={`${apiBase()}${report.url}`}>{report.name}</a>)}</div>
+      <div className="downloads">{results.reports.map((report) => <a key={report.url} href={`${apiBase()}${withToken(report.url)}`}>{report.name}</a>)}</div>
     </section>
   );
 }
