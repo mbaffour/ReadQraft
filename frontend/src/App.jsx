@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Activity, Archive, Beaker, CheckCircle2, Download, FileDown, FolderOpen, Play, Settings, UploadCloud, Wrench } from "lucide-react";
+import { Activity, Archive, Beaker, CheckCircle2, Download, FileDown, Play, Square, Trash2, UploadCloud, Wrench } from "lucide-react";
 import { api, apiBase } from "./api/client";
 import "./styles/main.css";
 
@@ -74,6 +74,20 @@ function App() {
     setUpload(response);
   }
 
+  async function startOver() {
+    setError(null);
+    try {
+      if (projectId) await api.deleteProject(projectId);
+    } catch (err) {
+      setError(`Could not remove the project: ${err.message}`);
+    }
+    setProjectId(null);
+    setUpload(null);
+    setJob(null);
+    setEvents([]);
+    setResults(null);
+  }
+
   async function runAnalysis() {
     setError(null);
     setResults(null);
@@ -122,10 +136,8 @@ function App() {
       </section>
 
       <section className="quick-actions">
+        {/* Unimplemented controls are not rendered at all rather than shown disabled (RQ-30). */}
         <button onClick={() => document.getElementById("fastq-picker").click()}><UploadCloud size={18} /> New analysis</button>
-        <button disabled><FolderOpen size={18} /> Open previous analysis</button>
-        <button disabled><FileDown size={18} /> View example workflow</button>
-        <button><Settings size={18} /> Settings</button>
       </section>
 
       {backend.tools?.required_missing?.length ? (
@@ -153,6 +165,11 @@ function App() {
             <span>Drag files here or choose FASTQ/FASTQ.gz files from your computer.</span>
             <button onClick={() => document.getElementById("fastq-picker").click()}>Choose files</button>
           </div>
+          {upload ? (
+            <button className="secondary" onClick={startOver}>
+              <Trash2 size={16} /> Remove these files and start over
+            </button>
+          ) : null}
           {upload ? <SampleTable upload={upload} /> : null}
           {skippedSamples.length ? (
             <p className="hint warn">

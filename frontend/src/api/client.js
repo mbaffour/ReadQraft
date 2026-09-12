@@ -34,5 +34,7 @@ export const api = {
       body: JSON.stringify(options)
     }),
   job: (jobId) => request(`/api/jobs/${jobId}`),
-  results: (projectId) => request(`/api/projects/${projectId}/results`)
+  cancel: (jobId) => request(`/api/jobs/${jobId}/cancel`, { method: "POST" }),
+  results: (projectId) => request(`/api/projects/${projectId}/results`),
+  deleteProject: (projectId) => request(`/api/projects/${projectId}`, { method: "DELETE" })
 };

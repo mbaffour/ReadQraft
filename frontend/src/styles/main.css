@@ -84,3 +84,5 @@ pre { white-space: pre-wrap; max-height: 240px; overflow: auto; background: #101
 
 .hint { font-size: 13px; margin-top: 10px; }
 .hint.warn { color: var(--warn); }
+
+button.secondary { margin-top: 12px; background: transparent; border: 1px solid var(--line); }
