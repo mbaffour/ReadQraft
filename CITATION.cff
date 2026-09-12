@@ -1,0 +1,76 @@
+cff-version: 1.2.0
+message: >-
+  If you use ReadQraft in work that you publish, please cite it, and please also
+  cite the tools it ran for you. ReadQraft writes the tool citations into
+  reproducibility/methods.txt for each analysis.
+title: "ReadQraft: FASTQ QC and trimming without terminal fear"
+type: software
+authors:
+  - family-names: Awuah
+    given-names: Michael Baffour
+repository-code: "https://github.com/mbaffour/ReadQraft"
+license: MIT
+version: 0.2.0
+date-released: "2026-09-12"
+keywords:
+  - FASTQ
+  - quality control
+  - adapter trimming
+  - reproducibility
+  - bacteriophage genomics
+references:
+  - type: software
+    title: "FastQC: a quality control tool for high throughput sequence data"
+    authors:
+      - family-names: Andrews
+        given-names: Simon
+    year: 2010
+    url: "https://www.bioinformatics.babraham.ac.uk/projects/fastqc/"
+  - type: article
+    title: "fastp: an ultra-fast all-in-one FASTQ preprocessor"
+    authors:
+      - family-names: Chen
+        given-names: Shifu
+      - family-names: Zhou
+        given-names: Yanqing
+      - family-names: Chen
+        given-names: Yaru
+      - family-names: Gu
+        given-names: Jia
+    journal: Bioinformatics
+    volume: "34"
+    issue: "17"
+    start: i884
+    end: i890
+    year: 2018
+    doi: 10.1093/bioinformatics/bty560
+  - type: article
+    title: "Cutadapt removes adapter sequences from high-throughput sequencing reads"
+    authors:
+      - family-names: Martin
+        given-names: Marcel
+    journal: EMBnet.journal
+    volume: "17"
+    issue: "1"
+    start: 10
+    end: 12
+    year: 2011
+    doi: 10.14806/ej.17.1.200
+  - type: article
+    title: "MultiQC: summarize analysis results for multiple tools and samples in a single report"
+    authors:
+      - family-names: Ewels
+        given-names: Philip
+      - family-names: Magnusson
+        given-names: Mans
+      - family-names: Lundin
+        given-names: Sverker
+      - family-names: Kaller
+        given-names: Max
+    journal: Bioinformatics
+    volume: "32"
+    issue: "19"
+    start: 3047
+    end: 3048
+    year: 2016
+    doi: 10.1093/bioinformatics/btw354

@@ -477,6 +477,42 @@ def _trimming_command(command_log: list[dict[str, Any]], engine_used: str) -> li
     return None
 
 
+# A methods paragraph that names four tools and cites none is not much use in a
+# manuscript (RQ-27). Keep in step with CITATION.cff.
+TOOL_CITATIONS = {
+    "fastqc": (
+        "Andrews S (2010). FastQC: a quality control tool for high throughput sequence data. "
+        "https://www.bioinformatics.babraham.ac.uk/projects/fastqc/"
+    ),
+    "fastp": (
+        "Chen S, Zhou Y, Chen Y, Gu J (2018). fastp: an ultra-fast all-in-one FASTQ preprocessor. "
+        "Bioinformatics 34(17):i884-i890. doi:10.1093/bioinformatics/bty560"
+    ),
+    "cutadapt": (
+        "Martin M (2011). Cutadapt removes adapter sequences from high-throughput sequencing reads. "
+        "EMBnet.journal 17(1):10-12. doi:10.14806/ej.17.1.200"
+    ),
+    "multiqc": (
+        "Ewels P, Magnusson M, Lundin S, Kaller M (2016). MultiQC: summarize analysis results for "
+        "multiple tools and samples in a single report. Bioinformatics 32(19):3047-3048. "
+        "doi:10.1093/bioinformatics/btw354"
+    ),
+}
+
+
+def _citations(engine_used: str) -> str:
+    names = ["fastqc", engine_used if engine_used in TOOL_CITATIONS else "fastp", "multiqc"]
+    seen: list[str] = []
+    for name in names:
+        if name not in seen:
+            seen.append(name)
+    lines = [TOOL_CITATIONS[name] for name in seen]
+    lines.append(
+        "ReadQraft " + (APP_VERSION or __version__) + ". https://github.com/mbaffour/ReadQraft (see CITATION.cff)."
+    )
+    return "\n\nReferences:\n" + "\n".join(f"- {line}" for line in lines)
+
+
 def _methods_text(command_log: list[dict[str, Any]], tools: dict[str, Any], engine_used: str, use_mock: bool = False) -> str:
     if use_mock:
         return (
@@ -499,6 +535,7 @@ def _methods_text(command_log: list[dict[str, Any]], tools: dict[str, Any], engi
         f"Trimmed reads were reassessed using FastQC, and QC summaries were aggregated using MultiQC ({version('multiqc')}). "
         "Tool versions, the full command lines, logs, and file checksums were recorded for reproducibility "
         "and are included in the ReadQraft reproducibility package."
+        + _citations(engine_used)
     )
 
 

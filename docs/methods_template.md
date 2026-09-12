@@ -19,3 +19,5 @@ A fastp run produces, for example:
 > reproducibility package.
 
 If a flag was not passed, it does not appear in the paragraph.
+
+A reference list for the tools that ran is appended automatically (FastQC, the trimming engine used, MultiQC, and ReadQraft itself). See `CITATION.cff` at the repository root for ReadQraft's own citation metadata.
