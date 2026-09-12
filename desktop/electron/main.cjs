@@ -44,7 +44,10 @@ function startBackend(port) {
   const env = {
     ...process.env,
     READQRAFT_PORT: String(port),
-    READQRAFT_ALLOW_MOCK_TOOLS: process.env.READQRAFT_ALLOW_MOCK_TOOLS || (toolEnv ? "0" : "1")
+    // Never turn mock mode on for an end user. A missing tool environment must
+    // surface as a clear "required tool not found" error, not as fabricated output.
+    // Only a developer who exported READQRAFT_ALLOW_MOCK_TOOLS=1 gets mock mode.
+    READQRAFT_ALLOW_MOCK_TOOLS: process.env.READQRAFT_ALLOW_MOCK_TOOLS === "1" ? "1" : "0"
   };
   if (toolEnv) {
     env.READQRAFT_TOOL_ENV = toolEnv;

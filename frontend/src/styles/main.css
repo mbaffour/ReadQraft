@@ -77,3 +77,7 @@ pre { white-space: pre-wrap; max-height: 240px; overflow: auto; background: #101
   .hero { background: #172526; }
   .dropzone, .preview { background: #162026; }
 }
+
+.mock-banner { background: var(--bad); color: #fff; border: 3px solid #7a0b12; margin-bottom: 16px; }
+.mock-banner h2 { margin-top: 0; letter-spacing: 0.04em; }
+.mock-banner code { background: rgba(0,0,0,0.25); padding: 1px 4px; border-radius: 4px; }

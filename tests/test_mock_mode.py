@@ -1,0 +1,102 @@
+"""RQ-1 / RQ-22: mock mode must be explicit and every output must be marked."""
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+from pathlib import Path
+
+from app.models.schemas import JobStatus, RunOptions, ToolStatus
+from app.pipeline import runner as runner_module
+from app.pipeline.runner import MOCK_BANNER, JobManager, project_results, run_pipeline
+from app.services.projects import create_project
+
+
+def _tools(available: bool) -> dict[str, ToolStatus]:
+    return {
+        name: ToolStatus(name=name, available=available, version="9.9.9" if available else None, required=True)
+        for name in ["fastqc", "fastp", "multiqc", "cutadapt"]
+    }
+
+
+def _prepare_project(tmp_path: Path, monkeypatch) -> str:
+    monkeypatch.setenv("READQRAFT_DATA_DIR", str(tmp_path / "projects"))
+    project_id = "rq_testproject"
+    root = create_project(project_id)
+    for name in ["S1_R1.fastq.gz", "S1_R2.fastq.gz"]:
+        with gzip.open(root / "raw" / name, "wt") as handle:
+            handle.write("@r1\nACGT\n+\nIIII\n")
+    return project_id
+
+
+def _run(project_id: str, options: RunOptions) -> list:
+    async def main():
+        manager = JobManager()
+        job_id = "job_test"
+        manager.jobs[job_id] = JobStatus(job_id=job_id, project_id=project_id, status="queued", progress=0, current_step="Queued")
+        manager.queues[job_id] = asyncio.Queue()
+        await run_pipeline(manager, job_id, project_id, options)
+        return manager.jobs[job_id].events
+
+    return asyncio.run(main())
+
+
+def test_mock_mode_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("READQRAFT_ALLOW_MOCK_TOOLS", raising=False)
+    from app.config import mock_tools_enabled
+
+    assert mock_tools_enabled() is False
+
+
+def test_missing_required_tool_fails_the_run(tmp_path, monkeypatch):
+    project_id = _prepare_project(tmp_path, monkeypatch)
+    monkeypatch.delenv("READQRAFT_ALLOW_MOCK_TOOLS", raising=False)
+    monkeypatch.setattr(runner_module, "tools_by_name", lambda: _tools(False))
+
+    events = _run(project_id, RunOptions())
+    assert events[-1].status == "failed"
+    message = events[-1].message
+    assert "required tool" in message.lower()
+    assert "fastqc" in message and "multiqc" in message and "fastp or cutadapt" in message
+    # No fabricated substitute output.
+    assert not list((tmp_path / "projects" / project_id / "trimmed").iterdir())
+
+
+def test_mock_run_is_marked_everywhere(tmp_path, monkeypatch):
+    project_id = _prepare_project(tmp_path, monkeypatch)
+    monkeypatch.setenv("READQRAFT_ALLOW_MOCK_TOOLS", "1")
+    monkeypatch.setattr(runner_module, "tools_by_name", lambda: _tools(False))
+
+    events = _run(project_id, RunOptions())
+    assert events[-1].status == "complete"
+    assert any(MOCK_BANNER in event.message for event in events)
+
+    results = project_results(project_id)
+    assert results["mock_mode"] is True
+    assert MOCK_BANNER in results["methods_text"]
+
+    root = tmp_path / "projects" / project_id
+    repro = root / "reproducibility"
+    assert (repro / "MOCK-RUN-DO-NOT-CITE.txt").exists()
+    assert MOCK_BANNER in (repro / "commands.txt").read_text()
+    assert (repro / "commands.txt").read_text().count("# NOT EXECUTED: ") >= 1
+    assert MOCK_BANNER in (repro / "methods.txt").read_text()
+    assert MOCK_BANNER in (repro / "session_info.txt").read_text()
+    assert json.loads((repro / "manifest.json").read_text())["mock_mode"] is True
+
+    trimmed = sorted(p.name for p in (root / "trimmed").iterdir())
+    assert trimmed == ["S1_R1.MOCK.fastq.gz", "S1_R2.MOCK.fastq.gz"]
+    for path in (root / "trimmed").iterdir():
+        # Valid gzip, not a zero-byte file that breaks downstream tools.
+        with gzip.open(path, "rb") as handle:
+            assert handle.read() == b""
+
+
+def test_mock_run_does_not_invent_read_counts(tmp_path, monkeypatch):
+    project_id = _prepare_project(tmp_path, monkeypatch)
+    monkeypatch.setenv("READQRAFT_ALLOW_MOCK_TOOLS", "1")
+    monkeypatch.setattr(runner_module, "tools_by_name", lambda: _tools(False))
+    _run(project_id, RunOptions())
+
+    rows = project_results(project_id)["samples"]
+    assert rows and all(row["reads_before"] is None and row["reads_after"] is None for row in rows)

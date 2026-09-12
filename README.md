@@ -25,7 +25,10 @@ This repository contains a working MVP scaffold:
 - React frontend detects backend health and tool status.
 - FASTQ/FASTQ.gz upload and R1/R2 pairing detection are implemented.
 - Simple Mode runs the FastQC -> fastp -> FastQC -> MultiQC pipeline when tools are available.
-- Development mock mode is clearly labeled when required tools are missing.
+- Development mock mode is off unless a developer sets `READQRAFT_ALLOW_MOCK_TOOLS=1`, and every
+  mock output (results view, methods text, command log, reproducibility ZIP, trimmed files) is
+  marked `MOCK RUN - NOT A REAL ANALYSIS`. A missing required tool fails the run with a clear
+  message instead of producing placeholder output.
 - Progress streams through Server-Sent Events.
 - Reproducibility package generation includes commands, versions, checksums, manifest, methods text, and session info.
 

@@ -18,8 +18,16 @@ from app.pipeline.commands import cutadapt_command, fastp_command, fastqc_comman
 from app.security import ensure_within_directory
 from app.services.projects import create_project, project_root, read_project_state, write_project_state
 from app.services.samples import detect_samples
-from app.services.tools import tools_by_name
+from app.services.tools import missing_required_tools, tools_by_name
 from app.utils.checksums import sha256_file
+
+
+MOCK_BANNER = "MOCK RUN - NOT A REAL ANALYSIS"
+MOCK_EXPLANATION = (
+    "ReadQraft was started with READQRAFT_ALLOW_MOCK_TOOLS=1 (development mock mode). "
+    "No sequencing tool was executed, no reads were processed, and every number below is a "
+    "placeholder. Do not cite, publish, or submit any part of this output."
+)
 
 
 class JobManager:
@@ -68,7 +76,29 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
 
         tools = tools_by_name()
         trimming_engine = _select_trimming_engine(options.trimming_engine, tools)
-        use_mock = mock_tools_enabled() and not (tools["fastqc"].available and tools["multiqc"].available and bool(trimming_engine))
+        # Mock mode is never inferred from a missing tool. It is only ever on when a
+        # developer explicitly sets READQRAFT_ALLOW_MOCK_TOOLS=1, and then it is on for
+        # the whole run so the output can be marked as fabricated from end to end.
+        use_mock = mock_tools_enabled()
+        if use_mock:
+            await _emit(
+                manager,
+                job_id,
+                "running",
+                "Checking FASTQ integrity",
+                f"{MOCK_BANNER}. {MOCK_EXPLANATION}",
+                6,
+                level="warning",
+            )
+        else:
+            missing = missing_required_tools(tools)
+            if missing:
+                raise RuntimeError(
+                    "Cannot run the analysis: required tool(s) not found: "
+                    + ", ".join(missing)
+                    + ". Install the missing tool(s) and run again. ReadQraft will not "
+                    "substitute placeholder output for a real analysis."
+                )
         await _emit(manager, job_id, "running", "Detecting read pairing", f"Detected {len(samples)} sample(s).", 12)
 
         await _emit(manager, job_id, "running", "Running raw FastQC", "Running raw FastQC [quality check before trimming]", 22)
@@ -77,7 +107,7 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
                 if filename:
                     await _run_or_mock(fastqc_command(root / "raw" / filename, root / "qc_raw", options.threads), root, command_log, use_mock, sample.sample_id)
 
-        if not trimming_engine and not use_mock:
+        if not trimming_engine and not use_mock:  # pragma: no cover - guarded above
             raise RuntimeError("No supported trimming engine found [ReadQraft requires fastp or Cutadapt].")
         engine_label = trimming_engine or options.trimming_engine
         await _emit(manager, job_id, "running", f"Running {engine_label}", f"Running {engine_label} [adapter and quality trimming]", 42)
@@ -98,14 +128,17 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
         await _emit(manager, job_id, "running", "Running MultiQC", "Running MultiQC [combining reports]", 76)
         await _run_or_mock(multiqc_command(root), root, command_log, use_mock, None)
         if use_mock:
-            (root / "multiqc" / "multiqc_report.html").write_text("<html><body><h1>ReadQraft development mock MultiQC report</h1></body></html>", encoding="utf-8")
+            (root / "multiqc" / "multiqc_report.html").write_text(
+                "<html><body><h1>" + MOCK_BANNER + "</h1><p>" + MOCK_EXPLANATION + "</p></body></html>",
+                encoding="utf-8",
+            )
 
         await _emit(manager, job_id, "running", "Generating reproducibility package", "Saving logs, commands, versions, checksums, and methods text.", 88)
         results = _build_results(root, samples, options, command_log, tools, use_mock, engine_label)
         _write_reproducibility(root, project_id, samples, options, command_log, tools, results, use_mock)
         zip_path = _zip_reproducibility(root)
         state = read_project_state(project_id)
-        state.update({"status": "complete", "samples": [s.model_dump() for s in samples], "results": results, "reproducibility_zip": zip_path.name})
+        state.update({"status": "complete", "samples": [s.model_dump() for s in samples], "results": results, "reproducibility_zip": zip_path.name, "mock_mode": use_mock})
         write_project_state(project_id, state)
         await _emit(manager, job_id, "complete", "Complete", "Analysis complete.", 100)
     except asyncio.CancelledError:
@@ -149,14 +182,24 @@ async def _run_or_mock(cmd: list[str], root: Path, command_log: list[dict[str, A
         raise RuntimeError(f"{cmd[0]} failed for {sample_id or 'project'} [returned exit code {proc.returncode}].")
 
 
-def _write_mock_trimmed_files(root: Path, sample: DetectedSample) -> None:
+def mock_trimmed_paths(root: Path, sample: DetectedSample) -> list[Path]:
+    """Mock outputs are named *.MOCK.fastq.gz so they can never be mistaken for reads."""
+    trimmed = root / "trimmed"
     if sample.status == SampleStatus.paired:
-        (root / "trimmed" / f"{sample.sample_id}_R1.trimmed.fastq.gz").write_bytes(b"")
-        (root / "trimmed" / f"{sample.sample_id}_R2.trimmed.fastq.gz").write_bytes(b"")
-    else:
-        (root / "trimmed" / f"{sample.sample_id}.trimmed.fastq.gz").write_bytes(b"")
-    (root / "reports" / f"{sample.sample_id}.fastp.html").write_text("<html><body><h1>ReadQraft development mock fastp report</h1></body></html>", encoding="utf-8")
-    (root / "reports" / f"{sample.sample_id}.fastp.json").write_text(json.dumps({"summary": {"before_filtering": {"total_reads": 0}, "after_filtering": {"total_reads": 0}}}, indent=2), encoding="utf-8")
+        return [trimmed / f"{sample.sample_id}_R1.MOCK.fastq.gz", trimmed / f"{sample.sample_id}_R2.MOCK.fastq.gz"]
+    return [trimmed / f"{sample.sample_id}.MOCK.fastq.gz"]
+
+
+def _write_mock_trimmed_files(root: Path, sample: DetectedSample) -> None:
+    # A valid (empty) gzip member rather than a zero-byte file: downstream tools
+    # report "0 reads" instead of "unexpected end of file".
+    for path in mock_trimmed_paths(root, sample):
+        with gzip.open(path, "wb"):
+            pass
+    (root / "reports" / f"{sample.sample_id}.MOCK.html").write_text(
+        "<html><body><h1>" + MOCK_BANNER + "</h1><p>" + MOCK_EXPLANATION + "</p></body></html>",
+        encoding="utf-8",
+    )
 
 
 def _write_cutadapt_summary(root: Path, sample: DetectedSample, options: RunOptions) -> None:
@@ -199,11 +242,17 @@ def _build_results(root: Path, samples: list[DetectedSample], options: RunOption
             after = parsed.get("summary", {}).get("after_filtering", {}).get("total_reads")
             retention = round((after / before) * 100, 2) if before else None
         sample_rows.append({"sample_id": sample.sample_id, "status": sample.status, "reads_before": before, "reads_after": after, "retention_percent": retention})
-    methods = _methods_text(options, tools, engine_used)
+    methods = _methods_text(options, tools, engine_used, use_mock)
     return {"samples": sample_rows, "methods_text": methods, "mock_mode": use_mock, "commands": command_log, "trimming_engine_used": engine_used}
 
 
-def _methods_text(options: RunOptions, tools: dict[str, Any], engine_used: str) -> str:
+def _methods_text(options: RunOptions, tools: dict[str, Any], engine_used: str, use_mock: bool = False) -> str:
+    if use_mock:
+        return (
+            f"{MOCK_BANNER}. {MOCK_EXPLANATION} "
+            "No methods paragraph is generated for a mock run, because nothing was run."
+        )
+
     def version(name: str) -> str:
         value = tools.get(name)
         return value.version if value and value.version else "version not recorded"
@@ -223,7 +272,21 @@ def _methods_text(options: RunOptions, tools: dict[str, Any], engine_used: str) 
 def _write_reproducibility(root: Path, project_id: str, samples: list[DetectedSample], options: RunOptions, command_log: list[dict[str, Any]], tools: dict[str, Any], results: dict[str, Any], use_mock: bool) -> None:
     repro = root / "reproducibility"
     repro.mkdir(exist_ok=True)
-    (repro / "commands.txt").write_text("\n".join(" ".join(entry["command"]) for entry in command_log) + "\n", encoding="utf-8")
+    if use_mock:
+        header = f"# {MOCK_BANNER}\n# {MOCK_EXPLANATION}\n"
+        prefix = "# NOT EXECUTED: "
+    else:
+        header = ""
+        prefix = ""
+    (repro / "commands.txt").write_text(
+        header + "\n".join(prefix + " ".join(entry["command"]) for entry in command_log) + "\n",
+        encoding="utf-8",
+    )
+    marker = repro / "MOCK-RUN-DO-NOT-CITE.txt"
+    if use_mock:
+        marker.write_text(f"{MOCK_BANNER}\n\n{MOCK_EXPLANATION}\n", encoding="utf-8")
+    elif marker.exists():
+        marker.unlink()
     (repro / "tool_versions.txt").write_text("\n".join(f"{name}\t{tool.version or 'not available'}\t{tool.path or ''}" for name, tool in tools.items()) + "\n", encoding="utf-8")
     checksum_lines = ["path\tsha256\tsize_bytes"]
     for path in sorted(root.rglob("*")):
@@ -244,7 +307,13 @@ def _write_reproducibility(root: Path, project_id: str, samples: list[DetectedSa
     }
     (repro / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     (repro / "methods.txt").write_text(results["methods_text"] + "\n", encoding="utf-8")
-    (repro / "session_info.txt").write_text(f"OS/platform: {platform.platform()}\nPython: {platform.python_version()}\nReadQraft: {APP_VERSION}\n", encoding="utf-8")
+    session_lines = [
+        f"OS/platform: {platform.platform()}",
+        f"Python: {platform.python_version()}",
+        f"ReadQraft: {APP_VERSION}",
+        f"Mock mode: {'YES - ' + MOCK_BANNER if use_mock else 'no'}",
+    ]
+    (repro / "session_info.txt").write_text("\n".join(session_lines) + "\n", encoding="utf-8")
     (root / "logs" / "commands.json").write_text(json.dumps(command_log, indent=2), encoding="utf-8")
 
 
@@ -272,6 +341,7 @@ def project_results(project_id: str) -> dict[str, Any]:
     return {
         "project_id": project_id,
         "status": state.get("status", "unknown"),
+        "mock_mode": bool(results.get("mock_mode", state.get("mock_mode", False))),
         "samples": results.get("samples", []),
         "reports": reports,
         "downloads": {

@@ -111,6 +111,9 @@ class JobStatus(BaseModel):
 class ProjectResults(BaseModel):
     project_id: str
     status: str
+    # True when the run was a development mock run. The UI must show this
+    # prominently; a mock run contains no real analysis.
+    mock_mode: bool = False
     samples: list[dict[str, Any]]
     reports: list[dict[str, str]]
     downloads: dict[str, str]

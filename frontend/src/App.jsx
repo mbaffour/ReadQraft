@@ -227,9 +227,24 @@ function Options({ mode, options, setOptions }) {
   );
 }
 
+function MockBanner() {
+  return (
+    <section className="panel mock-banner">
+      <h2>MOCK RUN - NOT A REAL ANALYSIS</h2>
+      <p>
+        ReadQraft is running in development mock mode. No sequencing tool was executed, no reads were
+        processed, and every number, report and file below is a placeholder. Trimmed read files are named
+        <code>*.MOCK.fastq.gz</code> and contain no reads. Do not cite, publish, or submit any part of this
+        output.
+      </p>
+    </section>
+  );
+}
+
 function Results({ results }) {
   return (
     <section className="panel results">
+      {results.mock_mode ? <MockBanner /> : null}
       <h2><Archive size={18} /> Results</h2>
       <table>
         <thead><tr><th>Sample</th><th>Reads before trimming</th><th>Reads after trimming</th><th>Read retention percentage</th></tr></thead>
