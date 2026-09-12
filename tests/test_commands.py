@@ -1,7 +1,25 @@
 from pathlib import Path
 
-from app.models.schemas import DetectedSample, RunOptions, SampleStatus
-from app.pipeline.commands import cutadapt_command, fastp_command, fastqc_command, multiqc_command
+import pytest
+from pydantic import ValidationError
+
+from app.models.schemas import DetectedSample, QualityEncoding, RunOptions, SampleStatus
+from app.pipeline.commands import (
+    ILLUMINA_ADAPTER_R1,
+    ILLUMINA_ADAPTER_R2,
+    cutadapt_command,
+    describe_trimming,
+    fastp_command,
+    fastqc_command,
+    multiqc_command,
+)
+
+PAIRED = DetectedSample(sample_id="S1", r1_file="S1_R1.fastq.gz", r2_file="S1_R2.fastq.gz", status=SampleStatus.paired)
+SINGLE = DetectedSample(sample_id="S1", r1_file="S1.fastq.gz", status=SampleStatus.single)
+
+
+def _value(cmd, flag):
+    return cmd[cmd.index(flag) + 1]
 
 
 def test_fastqc_command_uses_argument_array():
@@ -10,8 +28,7 @@ def test_fastqc_command_uses_argument_array():
 
 
 def test_fastp_paired_command():
-    sample = DetectedSample(sample_id="S1", r1_file="S1_R1.fastq.gz", r2_file="S1_R2.fastq.gz", status=SampleStatus.paired)
-    cmd = fastp_command(sample, Path("/project"), RunOptions())
+    cmd = fastp_command(PAIRED, Path("/project"), RunOptions())
     assert "--detect_adapter_for_pe" in cmd
     assert "-I" in cmd
     assert str(Path("/project") / "trimmed" / "S1_R2.trimmed.fastq.gz") in cmd
@@ -19,14 +36,101 @@ def test_fastp_paired_command():
 
 def test_multiqc_command():
     root = Path("/project")
-    assert multiqc_command(root) == ["python", "-m", "multiqc", str(root), "-o", str(root / "multiqc"), "--force"]
+    assert multiqc_command(root) == ["multiqc", str(root), "-o", str(root / "multiqc"), "--force"]
 
 
 def test_cutadapt_paired_command():
-    sample = DetectedSample(sample_id="S1", r1_file="S1_R1.fastq.gz", r2_file="S1_R2.fastq.gz", status=SampleStatus.paired)
-    cmd = cutadapt_command(sample, Path("/project"), RunOptions(adapter_sequence="AGATCGGA"))
-    assert cmd[:3] == ["python", "-m", "cutadapt"]
+    cmd = cutadapt_command(PAIRED, Path("/project"), RunOptions(adapter_sequence="AGATCGGA"))
+    assert cmd[0] == "cutadapt"
     assert "-p" in cmd
-    assert "-a" in cmd
-    assert "-A" in cmd
+    assert _value(cmd, "-a") == "AGATCGGA"
+    assert _value(cmd, "-A") == "AGATCGGA"
     assert str(Path("/project") / "trimmed" / "S1_R2.trimmed.fastq.gz") in cmd
+
+
+# RQ-2: the fastp path must really quality-trim.
+def test_fastp_applies_sliding_window_quality_trimming():
+    cmd = fastp_command(PAIRED, Path("/project"), RunOptions(phred_quality_threshold=25, quality_trim_window=6))
+    assert "--cut_right" in cmd
+    assert _value(cmd, "--cut_right_window_size") == "6"
+    assert _value(cmd, "--cut_right_mean_quality") == "25"
+    # The read-level filter is pinned and no longer tracks the trimming slider.
+    assert _value(cmd, "--qualified_quality_phred") == "15"
+    assert _value(cmd, "--unqualified_percent_limit") == "40"
+
+
+# RQ-3: the same control trims 3' ends on both engines.
+def test_quality_threshold_means_trimming_on_both_engines():
+    options = RunOptions(phred_quality_threshold=30)
+    assert _value(fastp_command(PAIRED, Path("/p"), options), "--cut_right_mean_quality") == "30"
+    assert _value(cutadapt_command(PAIRED, Path("/p"), options), "-q") == "30"
+
+
+# RQ-4: Simple Mode on the Cutadapt path must still remove adapters.
+def test_cutadapt_uses_illumina_adapters_when_auto_detect_is_on():
+    cmd = cutadapt_command(PAIRED, Path("/p"), RunOptions())
+    assert _value(cmd, "-a") == ILLUMINA_ADAPTER_R1
+    assert _value(cmd, "-A") == ILLUMINA_ADAPTER_R2
+
+
+def test_cutadapt_single_end_gets_one_adapter():
+    cmd = cutadapt_command(SINGLE, Path("/p"), RunOptions())
+    assert _value(cmd, "-a") == ILLUMINA_ADAPTER_R1
+    assert "-A" not in cmd and "-p" not in cmd
+
+
+def test_cutadapt_without_auto_detect_and_without_adapter_removes_nothing():
+    cmd = cutadapt_command(PAIRED, Path("/p"), RunOptions(auto_detect_adapters=False))
+    assert "-a" not in cmd
+    assert "no adapter removal was performed" in describe_trimming(cmd)
+
+
+# RQ-12: poly-G trimming is auto by default.
+@pytest.mark.parametrize(
+    "value,expected_flag,absent_flag",
+    [(None, None, "--trim_poly_g"), (True, "--trim_poly_g", None), (False, "--disable_trim_poly_g", None)],
+)
+def test_poly_g_tristate(value, expected_flag, absent_flag):
+    cmd = fastp_command(PAIRED, Path("/p"), RunOptions(poly_g_trimming=value))
+    if expected_flag:
+        assert expected_flag in cmd
+    if absent_flag:
+        assert absent_flag not in cmd
+    assert RunOptions().poly_g_trimming is None
+
+
+# RQ-13: phred+64 reaches both engines.
+def test_phred64_flags():
+    options = RunOptions(quality_encoding=QualityEncoding.phred64)
+    assert "--phred64" in fastp_command(PAIRED, Path("/p"), options)
+    cmd = cutadapt_command(PAIRED, Path("/p"), options)
+    assert _value(cmd, "--quality-base") == "64"
+
+
+# RQ-15: adapter validation.
+@pytest.mark.parametrize("bad", ["ACGTR", "ACGU", "ACG", "A" * 101, "ACGT; rm -rf /", "-o/tmp/x"])
+def test_adapter_validation_rejects(bad):
+    with pytest.raises(ValidationError):
+        RunOptions(adapter_sequence=bad)
+
+
+@pytest.mark.parametrize("good", ["ACGTN", "acgtn", ILLUMINA_ADAPTER_R1])
+def test_adapter_validation_accepts(good):
+    assert RunOptions(adapter_sequence=good).adapter_sequence == good
+
+
+# RQ-2: the methods sentence is derived from the argv itself.
+def test_describe_trimming_matches_the_argv():
+    cmd = fastp_command(PAIRED, Path("/p"), RunOptions(phred_quality_threshold=22, quality_trim_window=5))
+    text = describe_trimming(cmd)
+    assert "--cut_right_window_size 5" in text
+    assert "--cut_right_mean_quality 22" in text
+    assert "automatic two-colour instrument detection" in text
+    assert "50 bp" in text
+
+
+def test_describe_trimming_reports_cutadapt_algorithm():
+    text = describe_trimming(cutadapt_command(PAIRED, Path("/p"), RunOptions(phred_quality_threshold=18)))
+    assert "running-sum" in text
+    assert "Q18" in text
+    assert ILLUMINA_ADAPTER_R1 in text

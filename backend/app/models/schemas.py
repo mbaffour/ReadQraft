@@ -6,8 +6,12 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
-# IUPAC nucleotide codes (upper/lower case) accepted for adapter sequences.
-_IUPAC_ADAPTER_PATTERN = re.compile(r"^[ACGTURYSWKMBDHVNacgturyswkmbdhvn]+$")
+# Only unambiguous DNA bases (plus N, which fastp and cutadapt both treat as a
+# wildcard). Ambiguity codes such as R/Y/S/W are matched literally by fastp, so
+# an adapter containing them would silently never match (RQ-15).
+_ADAPTER_PATTERN = re.compile(r"^[ACGTNacgtn]+$")
+ADAPTER_MIN_LENGTH = 5
+ADAPTER_MAX_LENGTH = 100
 
 
 class ToolStatus(BaseModel):
@@ -23,6 +27,12 @@ class HealthResponse(BaseModel):
     app: str = "ReadQraft"
     version: str
     status: str = "ok"
+
+
+class QualityEncoding(str, Enum):
+    auto = "auto"
+    phred33 = "phred33"
+    phred64 = "phred64"
 
 
 class SampleStatus(str, Enum):
@@ -55,17 +65,22 @@ class UploadResponse(BaseModel):
 class RunOptions(BaseModel):
     mode: str = "simple"
     trimming_engine: str = "fastp"
+    # A 3' sliding-window quality trim threshold on every engine. See
+    # docs/user_guide.md; the methods text is rendered from the argv actually run.
     phred_quality_threshold: int = Field(default=20, ge=0, le=40)
+    quality_trim_window: int = Field(default=4, ge=1, le=1000)
     minimum_read_length: int = Field(default=50, ge=1, le=10000)
     adapter_sequence: str | None = None
     auto_detect_adapters: bool = True
-    poly_g_trimming: bool = True
+    # None = let fastp decide from the instrument signature (recommended).
+    poly_g_trimming: bool | None = None
     poly_x_trimming: bool = False
+    quality_encoding: QualityEncoding = QualityEncoding.auto
     threads: int = Field(default=4, ge=1, le=128)
     keep_intermediate_files: bool = True
     generate_methods_text: bool = True
     generate_checksums: bool = True
-    show_command_preview: bool = False
+    checksum_read_files: bool = False
 
     @field_validator("adapter_sequence")
     @classmethod
@@ -75,10 +90,16 @@ class RunOptions(BaseModel):
         value = value.strip()
         if not value:
             return None
-        if not _IUPAC_ADAPTER_PATTERN.match(value):
+        if not _ADAPTER_PATTERN.match(value):
             raise ValueError(
-                "adapter_sequence must contain only IUPAC nucleotide codes "
-                "(ACGTURYSWKMBDHVN, upper or lower case)."
+                "adapter_sequence must contain only A, C, G, T or N "
+                "(upper or lower case). fastp and cutadapt match adapters "
+                "literally, so IUPAC ambiguity codes would never match."
+            )
+        if not ADAPTER_MIN_LENGTH <= len(value) <= ADAPTER_MAX_LENGTH:
+            raise ValueError(
+                f"adapter_sequence must be between {ADAPTER_MIN_LENGTH} and "
+                f"{ADAPTER_MAX_LENGTH} bases long."
             )
         return value
 

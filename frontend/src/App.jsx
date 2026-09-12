@@ -7,17 +7,21 @@ import "./styles/main.css";
 const defaultOptions = {
   mode: "simple",
   trimming_engine: "fastp",
+  // 3' sliding-window quality trim threshold. Means the same thing on fastp and Cutadapt.
   phred_quality_threshold: 20,
+  quality_trim_window: 4,
   minimum_read_length: 50,
   adapter_sequence: "",
   auto_detect_adapters: true,
-  poly_g_trimming: true,
+  // null = let fastp decide from the instrument signature.
+  poly_g_trimming: null,
   poly_x_trimming: false,
+  quality_encoding: "auto",
   threads: Math.max(1, Math.min(8, navigator.hardwareConcurrency || 4)),
   keep_intermediate_files: true,
   generate_methods_text: true,
   generate_checksums: true,
-  show_command_preview: false
+  checksum_read_files: false
 };
 
 function Term({ term, help }) {
@@ -210,16 +214,33 @@ function Options({ mode, options, setOptions }) {
   return (
     <div className="options">
       {mode === "advanced" ? (
-        <label><Term term="Trimming engine" help="software used to clean reads" /><select value={options.trimming_engine} onChange={(e) => update("trimming_engine", e.target.value)}><option>fastp</option><option>Cutadapt</option><option>Trimmomatic</option></select></label>
+        <label><Term term="Trimming engine" help="software used to clean reads" /><select value={options.trimming_engine} onChange={(e) => update("trimming_engine", e.target.value)}><option value="fastp">fastp</option><option value="cutadapt">Cutadapt</option></select></label>
       ) : null}
-      <label><Term term="Phred quality threshold" help="base-call confidence cutoff" /><input type="number" value={options.phred_quality_threshold} onChange={(e) => update("phred_quality_threshold", Number(e.target.value))} /></label>
+      <label><Term term="Phred quality threshold" help="3-prime ends are trimmed back while the sliding-window mean quality is below this value" /><input type="number" value={options.phred_quality_threshold} onChange={(e) => update("phred_quality_threshold", Number(e.target.value))} /></label>
       <label><Term term="Minimum read length" help="shortest read kept after trimming" /><input type="number" value={options.minimum_read_length} onChange={(e) => update("minimum_read_length", Number(e.target.value))} /></label>
       {mode === "advanced" ? (
         <>
           <label><Term term="Adapter sequence" help="known adapter sequence to remove" /><input value={options.adapter_sequence} onChange={(e) => update("adapter_sequence", e.target.value)} /></label>
+          <label><Term term="Quality trim window" help="sliding-window width in bases; fastp only" /><input type="number" value={options.quality_trim_window} onChange={(e) => update("quality_trim_window", Number(e.target.value))} /></label>
           <label><Term term="Thread count" help="number of CPU cores used" /><input type="number" value={options.threads} onChange={(e) => update("threads", Number(e.target.value))} /></label>
-          {["auto_detect_adapters", "poly_g_trimming", "poly_x_trimming", "keep_intermediate_files", "generate_methods_text", "generate_checksums", "show_command_preview"].map((key) => (
-            <label className="check" key={key}><input type="checkbox" checked={options[key]} onChange={(e) => update(key, e.target.checked)} /> {key.replaceAll("_", " ")}</label>
+          <label>
+            <Term term="Poly-G trimming" help="NextSeq/NovaSeq two-colour artefact removal; fastp only" />
+            <select value={String(options.poly_g_trimming)} onChange={(e) => update("poly_g_trimming", e.target.value === "null" ? null : e.target.value === "true")}>
+              <option value="null">Automatic (let fastp detect the instrument)</option>
+              <option value="true">Force on</option>
+              <option value="false">Force off</option>
+            </select>
+          </label>
+          <label>
+            <Term term="Quality encoding" help="how base-quality characters are scored" />
+            <select value={options.quality_encoding} onChange={(e) => update("quality_encoding", e.target.value)}>
+              <option value="auto">Detect automatically</option>
+              <option value="phred33">phred+33 (Illumina 1.8+)</option>
+              <option value="phred64">phred+64 (pre-2011 Illumina)</option>
+            </select>
+          </label>
+          {["auto_detect_adapters", "poly_x_trimming", "keep_intermediate_files", "generate_methods_text", "generate_checksums", "checksum_read_files"].map((key) => (
+            <label className="check" key={key}><input type="checkbox" checked={Boolean(options[key])} onChange={(e) => update(key, e.target.checked)} /> {key.replaceAll("_", " ")}</label>
           ))}
         </>
       ) : null}

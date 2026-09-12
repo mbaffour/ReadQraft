@@ -14,7 +14,7 @@ from typing import Any
 from app import __version__
 from app.config import APP_VERSION, apply_tool_environment, mock_tools_enabled
 from app.models.schemas import DetectedSample, JobEvent, JobStatus, RunOptions, SampleStatus
-from app.pipeline.commands import cutadapt_command, fastp_command, fastqc_command, multiqc_command
+from app.pipeline.commands import cutadapt_command, describe_trimming, fastp_command, fastqc_command, multiqc_command
 from app.security import ensure_within_directory
 from app.services.projects import create_project, project_root, read_project_state, write_project_state
 from app.services.samples import detect_samples
@@ -242,11 +242,19 @@ def _build_results(root: Path, samples: list[DetectedSample], options: RunOption
             after = parsed.get("summary", {}).get("after_filtering", {}).get("total_reads")
             retention = round((after / before) * 100, 2) if before else None
         sample_rows.append({"sample_id": sample.sample_id, "status": sample.status, "reads_before": before, "reads_after": after, "retention_percent": retention})
-    methods = _methods_text(options, tools, engine_used, use_mock)
+    methods = _methods_text(command_log, tools, engine_used, use_mock)
     return {"samples": sample_rows, "methods_text": methods, "mock_mode": use_mock, "commands": command_log, "trimming_engine_used": engine_used}
 
 
-def _methods_text(options: RunOptions, tools: dict[str, Any], engine_used: str, use_mock: bool = False) -> str:
+def _trimming_command(command_log: list[dict[str, Any]], engine_used: str) -> list[str] | None:
+    for entry in command_log:
+        cmd = entry.get("command") or []
+        if any(part == engine_used or part.endswith(f"/{engine_used}") or part.endswith(f"\\{engine_used}") for part in cmd[:3]):
+            return cmd
+    return None
+
+
+def _methods_text(command_log: list[dict[str, Any]], tools: dict[str, Any], engine_used: str, use_mock: bool = False) -> str:
     if use_mock:
         return (
             f"{MOCK_BANNER}. {MOCK_EXPLANATION} "
@@ -257,15 +265,17 @@ def _methods_text(options: RunOptions, tools: dict[str, Any], engine_used: str, 
         value = tools.get(name)
         return value.version if value and value.version else "version not recorded"
 
-    engine_version = version(engine_used)
-    adapter_policy = "automatic adapter detection" if engine_used == "fastp" and options.auto_detect_adapters else "user-specified adapter settings" if options.adapter_sequence else "quality and length filtering"
+    cmd = _trimming_command(command_log, engine_used)
+    # The trimming sentence is rendered from the argv that was actually executed,
+    # so the methods paragraph cannot describe a run that did not happen (RQ-2).
+    description = describe_trimming(cmd) if cmd else "no trimming command was recorded"
     return (
         f"Raw FASTQ reads were assessed using FastQC ({version('fastqc')}). "
-        f"Adapter and quality trimming were performed using {engine_used} ({engine_version}) "
-        f"with {adapter_policy}, "
-        f"a Phred quality threshold of Q{options.phred_quality_threshold}, and a minimum read length of {options.minimum_read_length} bp. "
+        f"Adapter and quality trimming were performed using {engine_used} ({version(engine_used)}), "
+        f"as follows: {description}. "
         f"Trimmed reads were reassessed using FastQC, and QC summaries were aggregated using MultiQC ({version('multiqc')}). "
-        "Tool versions, command-line parameters, logs, and file checksums were recorded for reproducibility."
+        "Tool versions, the full command lines, logs, and file checksums were recorded for reproducibility "
+        "and are included in the ReadQraft reproducibility package."
     )
 
 
