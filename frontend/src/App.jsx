@@ -95,7 +95,10 @@ function App() {
   }
 
   const progress = events.at(-1)?.progress || 0;
-  const canRun = upload?.samples?.length && !upload.samples.some((sample) => sample.status === "missing-pair") && backend.status !== "Backend not available";
+  // A sample with a missing mate is skipped with a warning, not a hard block (RQ-9).
+  const runnableSamples = upload?.samples?.filter((sample) => sample.status !== "missing-pair") || [];
+  const skippedSamples = upload?.samples?.filter((sample) => sample.status === "missing-pair") || [];
+  const canRun = runnableSamples.length > 0 && backend.status !== "Backend not available";
   const commandPreview = useMemo(() => {
     if (!upload?.samples?.length) return "Upload FASTQ files to preview the selected workflow.";
     return `fastqc raw reads -> fastp Q${options.phred_quality_threshold}, minimum ${options.minimum_read_length} bp -> FastQC trimmed reads -> MultiQC -> reproducibility ZIP`;
@@ -151,6 +154,11 @@ function App() {
             <button onClick={() => document.getElementById("fastq-picker").click()}>Choose files</button>
           </div>
           {upload ? <SampleTable upload={upload} /> : null}
+          {skippedSamples.length ? (
+            <p className="hint warn">
+              {skippedSamples.length} sample(s) will be skipped: {skippedSamples.map((sample) => `${sample.sample_id} (${sample.warnings.join(" ")})`).join(" ")}
+            </p>
+          ) : null}
         </div>
 
         <div className="panel">

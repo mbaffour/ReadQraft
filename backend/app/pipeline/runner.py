@@ -71,8 +71,13 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
         samples = detect_samples(raw_files)
         if not raw_files:
             raise RuntimeError("No FASTQ files were uploaded.")
-        if any(sample.status == SampleStatus.incomplete for sample in samples):
-            raise RuntimeError("One or more paired-end samples are missing R1 or R2 files.")
+        runnable = [sample for sample in samples if sample.status != SampleStatus.incomplete]
+        skipped = [sample for sample in samples if sample.status == SampleStatus.incomplete]
+        if not runnable:
+            raise RuntimeError(
+                "No analysable samples. "
+                + " ".join(f"{sample.sample_id}: {' '.join(sample.warnings)}" for sample in skipped)
+            )
 
         tools = tools_by_name()
         trimming_engine = _select_trimming_engine(options.trimming_engine, tools)
@@ -100,9 +105,20 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
                     "substitute placeholder output for a real analysis."
                 )
         await _emit(manager, job_id, "running", "Detecting read pairing", f"Detected {len(samples)} sample(s).", 12)
+        for sample in skipped:
+            await _emit(
+                manager,
+                job_id,
+                "running",
+                "Detecting read pairing",
+                f"Skipping {sample.sample_id}: {' '.join(sample.warnings)}",
+                12,
+                sample_id=sample.sample_id,
+                level="warning",
+            )
 
         await _emit(manager, job_id, "running", "Running raw FastQC", "Running raw FastQC [quality check before trimming]", 22)
-        for sample in samples:
+        for sample in runnable:
             for filename in [sample.r1_file, sample.r2_file]:
                 if filename:
                     await _run_or_mock(fastqc_command(root / "raw" / filename, root / "qc_raw", options.threads, _exe(tools, "fastqc")), root, command_log, use_mock, sample.sample_id)
@@ -111,7 +127,7 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
             raise RuntimeError("No supported trimming engine found [ReadQraft requires fastp or Cutadapt].")
         engine_label = trimming_engine or options.trimming_engine
         await _emit(manager, job_id, "running", f"Running {engine_label}", f"Running {engine_label} [adapter and quality trimming]", 42)
-        for sample in samples:
+        for sample in runnable:
             if engine_label == "cutadapt":
                 await _run_or_mock(cutadapt_command(sample, root, options, _exe(tools, "cutadapt")), root, command_log, use_mock, sample.sample_id)
                 if not use_mock:

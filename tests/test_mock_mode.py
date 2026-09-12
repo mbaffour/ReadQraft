@@ -100,3 +100,33 @@ def test_mock_run_does_not_invent_read_counts(tmp_path, monkeypatch):
 
     rows = project_results(project_id)["samples"]
     assert rows and all(row["reads_before"] is None and row["reads_after"] is None for row in rows)
+
+
+def test_incomplete_sample_is_skipped_not_a_hard_block(tmp_path, monkeypatch):
+    """RQ-9: one unpaired file must not stop the samples that are fine."""
+    project_id = _prepare_project(tmp_path, monkeypatch)
+    monkeypatch.setenv("READQRAFT_ALLOW_MOCK_TOOLS", "1")
+    monkeypatch.setattr(runner_module, "tools_by_name", lambda: _tools(False))
+    root = tmp_path / "projects" / project_id
+    with gzip.open(root / "raw" / "Orphan_R1.fastq.gz", "wt") as handle:
+        handle.write("@r1\nACGT\n+\nIIII\n")
+
+    events = _run(project_id, RunOptions())
+    assert events[-1].status == "complete"
+    assert any(event.level == "warning" and "Skipping Orphan" in event.message for event in events)
+    assert (root / "trimmed" / "S1_R1.MOCK.fastq.gz").exists()
+    assert not (root / "trimmed" / "Orphan.MOCK.fastq.gz").exists()
+
+
+def test_run_fails_when_no_sample_is_analysable(tmp_path, monkeypatch):
+    monkeypatch.setenv("READQRAFT_DATA_DIR", str(tmp_path / "projects"))
+    monkeypatch.setenv("READQRAFT_ALLOW_MOCK_TOOLS", "1")
+    monkeypatch.setattr(runner_module, "tools_by_name", lambda: _tools(False))
+    project_id = "rq_orphanonly"
+    root = create_project(project_id)
+    with gzip.open(root / "raw" / "Orphan_R1.fastq.gz", "wt") as handle:
+        handle.write("@r1\nACGT\n+\nIIII\n")
+
+    events = _run(project_id, RunOptions())
+    assert events[-1].status == "failed"
+    assert "No analysable samples" in events[-1].message
