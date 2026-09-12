@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from app.config import APP_VERSION
 from app.models.schemas import HealthResponse, ProjectResults, RunOptions, RunResponse, UploadResponse
-from app.pipeline.runner import job_manager, project_results
+from app.pipeline.runner import TERMINAL_STATUSES, job_manager, project_results
 from app.security import ensure_within_directory, validate_project_id
 from app.services.projects import cleanup_project, create_project, project_root, save_uploads
 from app.services.samples import detect_samples
@@ -71,18 +71,24 @@ def get_job(job_id: str) -> dict:
 
 @router.get("/jobs/{job_id}/events")
 async def job_events(job_id: str) -> StreamingResponse:
-    if job_id not in job_manager.queues:
+    if job_id not in job_manager.jobs:
         raise HTTPException(status_code=404, detail="Job not found.")
 
     async def event_stream():
-        queue = job_manager.queues[job_id]
         for event in job_manager.jobs[job_id].events:
             yield f"data: {event.model_dump_json()}\n\n"
+            if event.status in TERMINAL_STATUSES:
+                # The job already finished: replay and close, rather than
+                # leaving a re-connecting client pinging forever (RQ-28).
+                return
+        queue = job_manager.queues.get(job_id)
+        if queue is None:
+            return
         while True:
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=15)
                 yield f"data: {event.model_dump_json()}\n\n"
-                if event.status in {"complete", "failed", "cancelled"}:
+                if event.status in TERMINAL_STATUSES:
                     break
             except asyncio.TimeoutError:
                 yield "event: ping\ndata: {}\n\n"

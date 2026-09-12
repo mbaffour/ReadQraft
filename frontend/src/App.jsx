@@ -42,6 +42,7 @@ function App() {
   const [events, setEvents] = useState([]);
   const [results, setResults] = useState(null);
   const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
 
   useEffect(() => {
     let stopped = false;
@@ -69,9 +70,14 @@ function App() {
 
   async function handleFiles(files) {
     setError(null);
-    const pid = await ensureProject();
-    const response = await api.uploadFiles(pid, files);
-    setUpload(response);
+    try {
+      const pid = await ensureProject();
+      const response = await api.uploadFiles(pid, files);
+      setUpload(response);
+      if (response.warnings?.length) setNotice(response.warnings.join(" "));
+    } catch (err) {
+      setError(`Could not add those files: ${err.message}`);
+    }
   }
 
   async function startOver() {
@@ -90,22 +96,50 @@ function App() {
 
   async function runAnalysis() {
     setError(null);
+    setNotice(null);
     setResults(null);
     setEvents([]);
-    const response = await api.run(projectId, { ...options, mode });
+    let response;
+    try {
+      response = await api.run(projectId, { ...options, mode });
+    } catch (err) {
+      setError(`Could not start the analysis: ${err.message}`);
+      return;
+    }
     setJob(response);
     const source = new EventSource(`${apiBase()}/api/jobs/${response.job_id}/events`);
     source.onmessage = async (message) => {
       const event = JSON.parse(message.data);
       setEvents((current) => [...current, event]);
+      if (event.level === "error" || event.level === "warning") setError(event.message);
       if (["complete", "failed", "cancelled"].includes(event.status)) {
         source.close();
+        setJob(null);
         if (event.status === "complete") {
-          setResults(await api.results(projectId));
+          try {
+            setResults(await api.results(projectId));
+          } catch (err) {
+            setError(`The analysis finished but the results could not be loaded: ${err.message}`);
+          }
         }
       }
     };
-    source.onerror = () => source.close();
+    source.onerror = () => {
+      source.close();
+      setJob(null);
+      setError("Lost the connection to the local backend while the analysis was running.");
+    };
+  }
+
+  // RQ-7: cancelling must actually stop the running tool.
+  async function cancelAnalysis() {
+    if (!job) return;
+    try {
+      await api.cancel(job.job_id);
+      setNotice("Cancelling: waiting for the running tool to stop.");
+    } catch (err) {
+      setError(`Could not cancel the analysis: ${err.message}`);
+    }
   }
 
   const progress = events.at(-1)?.progress || 0;
@@ -192,7 +226,10 @@ function App() {
             <strong>Recommended workflow summary</strong>
             <span>{commandPreview}</span>
           </div>
-          <button className="run" disabled={!canRun} onClick={runAnalysis}><Play size={18} /> Run</button>
+          <div className="run-row">
+            <button className="run" disabled={!canRun || Boolean(job)} onClick={runAnalysis}><Play size={18} /> Run</button>
+            {job ? <button className="secondary" onClick={cancelAnalysis}><Square size={16} /> Cancel</button> : null}
+          </div>
         </div>
       </section>
 
@@ -204,6 +241,17 @@ function App() {
             <div className={events.some((event) => step.startsWith(event.step)) ? "done" : ""} key={step}><CheckCircle2 size={16} /> {step}</div>
           ))}
         </div>
+        {events.filter((event) => event.level !== "info").length ? (
+          <ul className="event-problems">
+            {events
+              .filter((event) => event.level !== "info")
+              .map((event, index) => (
+                <li key={`${event.step}-${index}`} className={event.level}>
+                  {event.step}: {event.message}
+                </li>
+              ))}
+          </ul>
+        ) : null}
         <details>
           <summary>View technical log</summary>
           <pre>{events.map((event) => `[${event.level}] ${event.step}: ${event.message}`).join("\n")}</pre>
@@ -211,7 +259,8 @@ function App() {
       </section>
 
       {results ? <Results results={results} /> : null}
-      {error ? <div className="toast">{error}</div> : null}
+      {error ? <div className="toast" onClick={() => setError(null)}>{error}</div> : null}
+      {notice ? <div className="toast notice" onClick={() => setNotice(null)}>{notice}</div> : null}
     </main>
   );
 }

@@ -86,3 +86,10 @@ pre { white-space: pre-wrap; max-height: 240px; overflow: auto; background: #101
 .hint.warn { color: var(--warn); }
 
 button.secondary { margin-top: 12px; background: transparent; border: 1px solid var(--line); }
+
+.run-row { display: flex; gap: 10px; align-items: center; }
+.event-problems { list-style: none; padding: 0; margin: 12px 0; font-size: 13px; }
+.event-problems li { padding: 6px 8px; border-radius: 6px; margin-bottom: 6px; }
+.event-problems li.warning { background: #fff4e0; color: #8a5a00; }
+.event-problems li.error { background: #fde5e6; color: var(--bad); }
+.toast.notice { background: var(--warn); bottom: 76px; }

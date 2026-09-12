@@ -4,8 +4,7 @@ import asyncio
 import gzip
 import json
 import platform
-import shutil
-import subprocess
+import re
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,19 +29,48 @@ MOCK_EXPLANATION = (
 )
 
 
+# Completed jobs are kept so the UI can re-read them, but not forever (RQ-28).
+MAX_RETAINED_JOBS = 50
+TERMINAL_STATUSES = {"complete", "failed", "cancelled"}
+
+
 class JobManager:
     def __init__(self) -> None:
         self.jobs: dict[str, JobStatus] = {}
         self.queues: dict[str, asyncio.Queue[JobEvent]] = {}
         self.tasks: dict[str, asyncio.Task] = {}
         self.cancelled: set[str] = set()
+        self.processes: dict[str, asyncio.subprocess.Process] = {}
 
     def create_job(self, job_id: str, project_id: str, options: RunOptions) -> JobStatus:
+        self._evict_finished()
         status = JobStatus(job_id=job_id, project_id=project_id, status="queued", progress=0, current_step="Queued")
         self.jobs[job_id] = status
         self.queues[job_id] = asyncio.Queue()
         self.tasks[job_id] = asyncio.create_task(run_pipeline(self, job_id, project_id, options))
         return status
+
+    def _evict_finished(self) -> None:
+        finished = [job_id for job_id, status in self.jobs.items() if status.status in TERMINAL_STATUSES]
+        while len(self.jobs) - len(finished) + len(finished) > MAX_RETAINED_JOBS and finished:
+            job_id = finished.pop(0)
+            self.forget(job_id)
+
+    def forget(self, job_id: str) -> None:
+        self.jobs.pop(job_id, None)
+        self.queues.pop(job_id, None)
+        self.tasks.pop(job_id, None)
+        self.processes.pop(job_id, None)
+        self.cancelled.discard(job_id)
+
+    def is_cancelled(self, job_id: str) -> bool:
+        return job_id in self.cancelled
+
+    def register_process(self, job_id: str, proc: asyncio.subprocess.Process) -> None:
+        self.processes[job_id] = proc
+
+    def release_process(self, job_id: str) -> None:
+        self.processes.pop(job_id, None)
 
     async def emit(self, event: JobEvent) -> None:
         status = self.jobs[event.job_id]
@@ -53,7 +81,19 @@ class JobManager:
         await self.queues[event.job_id].put(event)
 
     def cancel(self, job_id: str) -> None:
+        """Stop the job *and* the tool it is running.
+
+        Cancelling the task alone only abandoned the await: the worker thread
+        kept running the tool to completion, writing into trimmed/ long after
+        the UI said the run had been cancelled (RQ-7).
+        """
         self.cancelled.add(job_id)
+        proc = self.processes.get(job_id)
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:  # pragma: no cover - already gone
+                pass
         task = self.tasks.get(job_id)
         if task:
             task.cancel()
@@ -121,28 +161,51 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
         for sample in runnable:
             for filename in [sample.r1_file, sample.r2_file]:
                 if filename:
-                    await _run_or_mock(fastqc_command(root / "raw" / filename, root / "qc_raw", options.threads, _exe(tools, "fastqc")), root, command_log, use_mock, sample.sample_id)
+                    await _run_or_mock(manager, job_id, fastqc_command(root / "raw" / filename, root / "qc_raw", options.threads, _exe(tools, "fastqc")), root, command_log, use_mock, sample.sample_id)
 
         if not trimming_engine and not use_mock:  # pragma: no cover - guarded above
             raise RuntimeError("No supported trimming engine found [ReadQraft requires fastp or Cutadapt].")
         engine_label = trimming_engine or options.trimming_engine
         await _emit(manager, job_id, "running", f"Running {engine_label}", f"Running {engine_label} [adapter and quality trimming]", 42)
         for sample in runnable:
+            outputs = trimmed_paths(root, sample)
             if engine_label == "cutadapt":
-                await _run_or_mock(cutadapt_command(sample, root, options, _exe(tools, "cutadapt")), root, command_log, use_mock, sample.sample_id)
+                # MultiQC's cutadapt module parses the text report, so write it to
+                # a log file instead of leaving it in stdout only (RQ-14).
+                log_path = root / "reports" / f"{sample.sample_id}.cutadapt.log"
+                await _run_or_mock(
+                    manager,
+                    job_id,
+                    cutadapt_command(sample, root, options, _exe(tools, "cutadapt")),
+                    root,
+                    command_log,
+                    use_mock,
+                    sample.sample_id,
+                    outputs=outputs,
+                    stdout_path=log_path,
+                )
                 if not use_mock:
-                    _write_cutadapt_summary(root, sample, options)
+                    _write_cutadapt_summary(root, sample, command_log)
             else:
-                await _run_or_mock(fastp_command(sample, root, options, _exe(tools, "fastp")), root, command_log, use_mock, sample.sample_id)
+                await _run_or_mock(
+                    manager,
+                    job_id,
+                    fastp_command(sample, root, options, _exe(tools, "fastp")),
+                    root,
+                    command_log,
+                    use_mock,
+                    sample.sample_id,
+                    outputs=outputs,
+                )
             if use_mock:
                 _write_mock_trimmed_files(root, sample)
 
         await _emit(manager, job_id, "running", "Running post-trim FastQC", "Running post-trim FastQC [quality check after trimming]", 62)
         for fastq in sorted((root / "trimmed").glob("*.fastq.gz")):
-            await _run_or_mock(fastqc_command(fastq, root / "qc_trimmed", options.threads, _exe(tools, "fastqc")), root, command_log, use_mock, fastq.stem)
+            await _run_or_mock(manager, job_id, fastqc_command(fastq, root / "qc_trimmed", options.threads, _exe(tools, "fastqc")), root, command_log, use_mock, fastq.stem)
 
         await _emit(manager, job_id, "running", "Running MultiQC", "Running MultiQC [combining reports]", 76)
-        await _run_or_mock(multiqc_command(root, _exe(tools, "multiqc")), root, command_log, use_mock, None)
+        await _run_or_mock(manager, job_id, multiqc_command(root, _exe(tools, "multiqc")), root, command_log, use_mock, None)
         if use_mock:
             (root / "multiqc" / "multiqc_report.html").write_text(
                 "<html><body><h1>" + MOCK_BANNER + "</h1><p>" + MOCK_EXPLANATION + "</p></body></html>",
@@ -151,8 +214,10 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
 
         await _emit(manager, job_id, "running", "Generating reproducibility package", "Saving logs, commands, versions, checksums, and methods text.", 88)
         results = _build_results(root, samples, options, command_log, tools, use_mock, engine_label)
-        _write_reproducibility(root, project_id, samples, options, command_log, tools, results, use_mock)
-        zip_path = _zip_reproducibility(root)
+        # Hashing and zipping a whole project can take minutes on real data; both
+        # used to run inside the event loop, freezing the UI and the SSE stream.
+        await asyncio.to_thread(_write_reproducibility, root, project_id, samples, options, command_log, tools, results, use_mock)
+        zip_path = await asyncio.to_thread(_zip_reproducibility, root)
         state = read_project_state(project_id)
         state.update({"status": "complete", "samples": [s.model_dump() for s in samples], "results": results, "reproducibility_zip": zip_path.name, "mock_mode": use_mock})
         write_project_state(project_id, state)
@@ -189,18 +254,83 @@ def _exe(tools: dict[str, Any], name: str) -> list[str] | None:
     return list(tool.invocation) if tool and tool.invocation else None
 
 
-async def _run_or_mock(cmd: list[str], root: Path, command_log: list[dict[str, Any]], use_mock: bool, sample_id: str | None) -> None:
+TERMINATE_GRACE_SECONDS = 5
+
+
+async def _run_or_mock(
+    manager: JobManager,
+    job_id: str,
+    cmd: list[str],
+    root: Path,
+    command_log: list[dict[str, Any]],
+    use_mock: bool,
+    sample_id: str | None,
+    outputs: list[Path] | None = None,
+    stdout_path: Path | None = None,
+) -> None:
     started = datetime.now(timezone.utc).isoformat()
     entry: dict[str, Any] = {"command": cmd, "sample_id": sample_id, "started_at": started, "mock": use_mock}
     if use_mock:
         entry.update({"return_code": 0, "stdout": "Development mock mode: command was not executed.", "stderr": "", "finished_at": datetime.now(timezone.utc).isoformat()})
         command_log.append(entry)
         return
-    proc = await asyncio.to_thread(subprocess.run, cmd, cwd=str(root), capture_output=True, text=True, check=False, env=tool_environment())
-    entry.update({"return_code": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr, "finished_at": datetime.now(timezone.utc).isoformat()})
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=str(root),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=tool_environment(),
+    )
+    manager.register_process(job_id, proc)
+    try:
+        stdout_bytes, stderr_bytes = await proc.communicate()
+    except asyncio.CancelledError:
+        await _stop_process(proc)
+        _remove_partial_outputs(outputs)
+        raise
+    finally:
+        manager.release_process(job_id)
+
+    stdout = stdout_bytes.decode("utf-8", errors="replace")
+    stderr = stderr_bytes.decode("utf-8", errors="replace")
+    entry.update({"return_code": proc.returncode, "stdout": stdout, "stderr": stderr, "finished_at": datetime.now(timezone.utc).isoformat()})
     command_log.append(entry)
+    if stdout_path is not None and stdout:
+        stdout_path.write_text(stdout, encoding="utf-8")
     if proc.returncode != 0:
-        raise RuntimeError(f"{cmd[0]} failed for {sample_id or 'project'} [returned exit code {proc.returncode}].")
+        _remove_partial_outputs(outputs)
+        detail = (stderr.strip() or stdout.strip() or "no output").splitlines()[-1]
+        raise RuntimeError(
+            f"{Path(cmd[0]).name} failed for {sample_id or 'project'} "
+            f"[returned exit code {proc.returncode}]: {detail}"
+        )
+
+
+async def _stop_process(proc: asyncio.subprocess.Process) -> None:
+    """Terminate, then kill if the tool does not stop in time."""
+    if proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+    except ProcessLookupError:  # pragma: no cover - already gone
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=TERMINATE_GRACE_SECONDS)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except ProcessLookupError:  # pragma: no cover - already gone
+            return
+        await proc.wait()
+
+
+def _remove_partial_outputs(outputs: list[Path] | None) -> None:
+    for path in outputs or []:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:  # pragma: no cover - best effort
+            pass
 
 
 def mock_trimmed_paths(root: Path, sample: DetectedSample) -> list[Path]:
@@ -223,38 +353,53 @@ def _write_mock_trimmed_files(root: Path, sample: DetectedSample) -> None:
     )
 
 
-def _write_cutadapt_summary(root: Path, sample: DetectedSample, options: RunOptions) -> None:
-    before = sum(_count_fastq_reads(root / "raw" / filename) for filename in [sample.r1_file, sample.r2_file] if filename)
-    after = sum(_count_fastq_reads(path) for path in _trimmed_paths(root, sample) if path.exists())
+CUTADAPT_BEFORE_RE = re.compile(r"Total read(?:s| pairs) processed:\s+([\d,]+)")
+CUTADAPT_AFTER_RE = re.compile(r"(?:Reads|Pairs) written \(passing filters\):\s+([\d,]+)")
+
+
+def parse_cutadapt_report(report: str) -> tuple[int | None, int | None]:
+    """Read counts straight out of cutadapt's own report.
+
+    The previous implementation decompressed and line-counted every raw and
+    trimmed FASTQ to recover numbers cutadapt had already printed (RQ-10).
+    """
+    before = CUTADAPT_BEFORE_RE.search(report)
+    after = CUTADAPT_AFTER_RE.search(report)
+    return (
+        int(before.group(1).replace(",", "")) if before else None,
+        int(after.group(1).replace(",", "")) if after else None,
+    )
+
+
+def _write_cutadapt_summary(root: Path, sample: DetectedSample, command_log: list[dict[str, Any]]) -> None:
+    report = ""
+    for entry in reversed(command_log):
+        if entry.get("sample_id") == sample.sample_id and entry.get("stdout"):
+            report = entry["stdout"]
+            break
+    before, after = parse_cutadapt_report(report)
     summary = {
         "summary": {
             "before_filtering": {"total_reads": before},
             "after_filtering": {"total_reads": after},
         },
         "engine": "cutadapt",
-        "qualified_quality_phred": options.phred_quality_threshold,
-        "length_required": options.minimum_read_length,
+        "source": "cutadapt --report full",
     }
-    (root / "reports" / f"{sample.sample_id}.cutadapt.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    (root / "logs" / f"{sample.sample_id}.cutadapt_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
 
-def _trimmed_paths(root: Path, sample: DetectedSample) -> list[Path]:
-    if sample.status == SampleStatus.paired:
+def trimmed_paths(root: Path, sample: DetectedSample) -> list[Path]:
+    if sample.status == SampleStatus.paired and sample.r2_file:
         return [root / "trimmed" / f"{sample.sample_id}_R1.trimmed.fastq.gz", root / "trimmed" / f"{sample.sample_id}_R2.trimmed.fastq.gz"]
     return [root / "trimmed" / f"{sample.sample_id}.trimmed.fastq.gz"]
-
-
-def _count_fastq_reads(path: Path) -> int:
-    opener = gzip.open if path.suffix == ".gz" else open
-    with opener(path, "rt", encoding="utf-8", errors="replace") as handle:
-        return sum(1 for _ in handle) // 4
 
 
 def _build_results(root: Path, samples: list[DetectedSample], options: RunOptions, command_log: list[dict[str, Any]], tools: dict[str, Any], use_mock: bool, engine_used: str) -> dict[str, Any]:
     sample_rows = []
     for sample in samples:
         fastp_json = root / "reports" / f"{sample.sample_id}.fastp.json"
-        cutadapt_json = root / "reports" / f"{sample.sample_id}.cutadapt.json"
+        cutadapt_json = root / "logs" / f"{sample.sample_id}.cutadapt_summary.json"
         before = after = retention = None
         summary_path = fastp_json if fastp_json.exists() else cutadapt_json
         if summary_path.exists():
