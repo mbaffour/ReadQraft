@@ -10,6 +10,7 @@ import gzip
 import importlib.util
 import json
 import random
+import shlex
 import sys
 import zipfile
 from pathlib import Path
@@ -307,6 +308,25 @@ def test_a_file_damaged_past_the_first_records_fails_only_its_sample(project, mo
     rows = _rows(results)
     assert rows["Good"]["outcome"] == "trimmed"
     assert rows["Bad"]["outcome"] == "failed" and "exit code 1" in rows["Bad"]["note"]
+
+
+# REA-R1-27
+def test_commands_can_be_pasted(project):
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    _run(project)
+    recorded = json.loads((project / "logs" / "commands.json").read_text())
+    lines = (project / "reproducibility" / "commands.txt").read_text().splitlines()
+    assert " " in str(project)
+    if sys.platform != "win32":
+        assert [shlex.split(line) for line in lines] == [entry["command"] for entry in recorded]
+
+
+@needs_cutadapt
+def test_the_cutadapt_line_records_where_its_report_went(project):
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    _run(project, trimming_engine="cutadapt")
+    line = next(l for l in (project / "reproducibility" / "commands.txt").read_text().splitlines() if "cutadapt" in l and ">" in l)
+    assert "A.cutadapt.log" in line.split(" > ")[1]
 
 
 # REA-R1-29 / REA-R1-34

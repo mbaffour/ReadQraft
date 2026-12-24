@@ -6,6 +6,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -508,6 +509,8 @@ async def _run_or_mock(
     entry: dict[str, Any] = {"command": cmd, "sample_id": sample_id, "started_at": started, "mock": use_mock}
     if step:
         entry["step"] = step
+    if stdout_path is not None:
+        entry["stdout_file"] = str(stdout_path)
     if use_mock:
         entry.update({"return_code": 0, "stdout": "Development mock mode: command was not executed.", "stderr": "", "finished_at": datetime.now(timezone.utc).isoformat()})
         command_log.append(entry)
@@ -826,6 +829,15 @@ def _methods_text(run: Run, samples: list[DetectedSample]) -> str:
     )
 
 
+def shell_line(entry: dict[str, Any]) -> str:
+    """A command as it can be pasted into a terminal, paths with spaces included."""
+    parts = list(entry["command"])
+    redirect = entry.get("stdout_file")
+    if os.name == "nt":  # pragma: no cover - Windows only
+        return subprocess.list2cmdline(parts) + (f" > {subprocess.list2cmdline([redirect])}" if redirect else "")
+    return shlex.join(parts) + (f" > {shlex.quote(redirect)}" if redirect else "")
+
+
 def _write_command_log(run: Run) -> None:
     lines = [f"# {MOCK_BANNER}", f"# {MOCK_EXPLANATION}"] if run.use_mock else []
     for entry in run.command_log:
@@ -833,7 +845,7 @@ def _write_command_log(run: Run) -> None:
             lines.append("# cancelled before it finished:")
         elif entry.get("return_code") not in (0, None):
             lines.append(f"# returned exit code {entry['return_code']}:")
-        lines.append(("# NOT EXECUTED: " if run.use_mock else "") + " ".join(entry["command"]))
+        lines.append(("# NOT EXECUTED: " if run.use_mock else "") + shell_line(entry))
     (run.root / "reproducibility" / "commands.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (run.root / "logs" / "commands.json").write_text(json.dumps(run.command_log, indent=2), encoding="utf-8")
 
