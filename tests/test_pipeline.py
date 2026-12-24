@@ -222,6 +222,23 @@ def test_cutadapt_takes_the_whole_quality_range(project, monkeypatch, threshold)
     assert events[-1].status == "complete"
 
 
+# REA-V2-01
+@needs_cutadapt
+def test_threshold_0_trims_no_quality_and_the_methods_text_says_so(project):
+    # The reads of _pairs end in bases below Q20.
+    _single(project / "raw" / "A.fastq.gz", n=50)
+    raw = {name: (sequence, quality) for name, sequence, quality in _reads(project / "raw" / "A.fastq.gz")}
+    options = {"trimming_engine": "cutadapt", "auto_detect_adapters": False, "minimum_read_length": 1}
+
+    text = _run(project, phred_quality_threshold=0, **options)[1]["methods_text"]
+    assert {name: (sequence, quality) for name, sequence, quality in _reads(project / "trimmed" / "A.trimmed.fastq.gz")} == raw
+    assert "no quality trimming was performed (-q 0)" in text and "dapter and quality trimming" not in text
+
+    text = _run(project, phred_quality_threshold=20, **options)[1]["methods_text"]
+    assert sum(len(sequence) for _, sequence, _ in _reads(project / "trimmed" / "A.trimmed.fastq.gz")) < 50 * 150
+    assert "Adapter and quality trimming were performed using cutadapt" in text and "quality-trimmed at Q20" in text
+
+
 # REA-R1-06
 @needs_cutadapt
 def test_quality_encoding_is_decided_per_sample(project):

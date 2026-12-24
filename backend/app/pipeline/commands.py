@@ -291,7 +291,9 @@ def _describe_cutadapt(cmd: list[str]) -> list[str]:
     paired = "-p" in cmd
     parts: list[str] = []
     quality = _flag_value(cmd, "-q")
-    if quality:
+    if quality == "0":
+        parts.append("no quality trimming was performed (-q 0)")
+    elif quality:
         parts.append(f"3' ends were quality-trimmed at Q{quality} using cutadapt's running-sum algorithm (-q {quality})")
     r1, r2 = _flag_values(cmd, "-a"), _flag_values(cmd, "-A")
     if r1:

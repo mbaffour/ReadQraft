@@ -237,7 +237,7 @@ function App() {
   const commandPreview = useMemo(() => {
     if (!reads?.samples?.length) return "Upload FASTQ files to preview the selected workflow.";
     const quality = engineLabel === "cutadapt"
-      ? `cutadapt -q ${options.phred_quality_threshold} (3' quality trim)`
+      ? `cutadapt -q ${options.phred_quality_threshold} (${/^0+$/.test(options.phred_quality_threshold.trim()) ? "no quality trimming" : "3' quality trim"})`
       : `fastp --cut_right --cut_right_window_size ${options.quality_trim_window} --cut_right_mean_quality ${options.phred_quality_threshold}`;
     const engineNote = engineLabel === options.trimming_engine.toLowerCase() ? "" : ` (${options.trimming_engine} is not installed, so ${engineLabel} will be used)`;
     return `FastQC raw reads -> ${quality}, minimum ${options.minimum_read_length} bp -> FastQC trimmed reads -> MultiQC -> reproducibility ZIP${engineNote}`;

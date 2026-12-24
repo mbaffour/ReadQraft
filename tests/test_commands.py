@@ -142,6 +142,13 @@ def test_describe_trimming_reports_cutadapt_algorithm():
     assert ILLUMINA_ADAPTER_R1 in text
 
 
+# REA-V2-01
+def test_cutadapt_at_threshold_0_is_not_described_as_quality_trimming():
+    text = describe_trimming(cutadapt_command(PAIRED, Path("/p"), RunOptions(phred_quality_threshold=0)))
+    assert text.startswith("no quality trimming was performed (-q 0); ")
+    assert "Q0" not in text and "running-sum" not in text
+
+
 def _values(cmd, flag):
     return [cmd[i + 1] for i, part in enumerate(cmd) if part == flag]
 

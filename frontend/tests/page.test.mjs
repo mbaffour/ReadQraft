@@ -22,7 +22,7 @@ before(async () => {
 afterEach(() => window?.close());
 
 /** Open the page. `calls` lists the requests, `uploads` the uploads still waiting for an answer. */
-async function openPage() {
+async function openPage(engine = "fastp") {
   const dom = new JSDOM('<div id="root"></div>', { url: "http://127.0.0.1/", runScripts: "outside-only" });
   window = dom.window;
   const calls = [];
@@ -34,7 +34,7 @@ async function openPage() {
     calls.push(`${method} ${path}`);
     let body;
     if (path === "/api/health") body = { version: "test" };
-    else if (path === "/api/tools") body = { tools: [{ name: "fastp", available: true }], required_missing: [] };
+    else if (path === "/api/tools") body = { tools: [{ name: engine, available: true }], required_missing: [] };
     else if (method === "POST" && path === "/api/projects") {
       body = { project_id: `project${projects.size + 1}` };
       projects.set(body.project_id, []);
@@ -81,6 +81,13 @@ const text = () => window.document.body.textContent;
 const button = (label) => [...window.document.querySelectorAll("button")].find((item) => item.textContent.trim() === label);
 const files = (sizes) => Object.entries(sizes).map(([name, size]) => new window.File(["x".repeat(size)], name));
 const samples = () => [...window.document.querySelectorAll("table tbody tr td:first-child")].map((cell) => cell.textContent);
+
+const qualityBox = () => window.document.querySelector(".options input[type=number]");
+
+function type(box, value) {
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(box, value);
+  box.dispatchEvent(new window.Event("input", { bubbles: true }));
+}
 
 async function until(condition) {
   for (let tries = 0; tries < 1000; tries += 1) {
@@ -196,10 +203,19 @@ test("a copy that fails says so and gives the controls back", async () => {
 test("the page refuses a quality threshold that fastp cannot use", async () => {
   const page = await openPage();
   await add(page, "Choose files", { "PhageA.fastq": 10 });
-  const box = window.document.querySelector(".options input[type=number]");
+  const box = qualityBox();
   assert.deepEqual([box.min, box.max], ["1", "30"]);
-  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(box, "35");
-  box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  type(box, "35");
   await until(() => button("Run").disabled);
   assert.match(window.document.querySelector(".field-error").textContent, /from 1 to 30 for fastp/);
+});
+
+// REA-V2-01
+test("the workflow summary does not promise quality trimming at threshold 0", async () => {
+  const page = await openPage("cutadapt");
+  await add(page, "Choose files", { "PhageA.fastq": 10 });
+  assert.match(text(), /cutadapt -q 20 \(3' quality trim\)/);
+  type(qualityBox(), "0");
+  await until(() => text().includes("cutadapt -q 0"));
+  assert.match(text(), /cutadapt -q 0 \(no quality trimming\)/);
 });

@@ -810,6 +810,9 @@ def _methods_text(run: Run, samples: list[DetectedSample]) -> str:
     # The trimming sentences are rendered from the argv that was actually executed,
     # so the methods paragraph cannot describe a run that did not happen (RQ-2).
     groups = _trimming_descriptions(run.command_log)
+    # Cutadapt at threshold 0 does not quality-trim (REA-V2-01).
+    untrimmed = any("no quality trimming" in description for description, _ in groups)
+    work = "Read trimming was" if untrimmed else "Adapter and quality trimming were"
     layouts = {sample.sample_id: sample.status.value for sample in samples}
     if len(groups) == 1:
         trimming = f"as follows: {groups[0][0]}. "
@@ -829,7 +832,7 @@ def _methods_text(run: Run, samples: list[DetectedSample]) -> str:
         combined = ""
     return (
         f"Raw FASTQ reads were assessed using FastQC ({version('fastqc')}). "
-        f"Adapter and quality trimming were performed using {run.engine} ({version(run.engine)}), "
+        f"{work} performed using {run.engine} ({version(run.engine)}), "
         f"{trimming}"
         f"{not_analysed}"
         f"Trimmed reads were reassessed using FastQC{exception}{combined}. "
