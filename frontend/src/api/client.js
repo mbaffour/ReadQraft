@@ -1,3 +1,5 @@
+import { describeApiError } from "../lib/options";
+
 const DEFAULT_API = "http://127.0.0.1:8765";
 
 export function apiBase() {
@@ -24,7 +26,7 @@ async function request(path, options = {}) {
   if (!response.ok) {
     let detail = response.statusText;
     try {
-      detail = (await response.json()).detail || detail;
+      detail = describeApiError((await response.json()).detail || detail);
     } catch {
       // keep status text
     }
@@ -33,15 +35,37 @@ async function request(path, options = {}) {
   return response.json();
 }
 
+// fetch() cannot report upload progress, XMLHttpRequest can.
+function upload(path, files, onProgress) {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    files.forEach((file) => form.append("files", file));
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${apiBase()}${path}`);
+    const token = apiToken();
+    if (token) xhr.setRequestHeader("X-ReadQraft-Token", token);
+    xhr.upload.onprogress = (event) => event.lengthComputable && onProgress(event.loaded / event.total);
+    xhr.onerror = () => reject(new Error("the local backend did not answer."));
+    xhr.onload = () => {
+      let body = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        // handled below
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && body) resolve(body);
+      else reject(new Error(describeApiError(body?.detail || xhr.statusText || "the upload failed.")));
+    };
+    xhr.send(form);
+  });
+}
+
 export const api = {
   health: () => request("/api/health"),
   tools: () => request("/api/tools"),
   createProject: () => request("/api/projects", { method: "POST" }),
-  uploadFiles: async (projectId, files) => {
-    const form = new FormData();
-    Array.from(files).forEach((file) => form.append("files", file));
-    return request(`/api/projects/${projectId}/files`, { method: "POST", body: form });
-  },
+  uploadFiles: (projectId, files, onProgress) => upload(`/api/projects/${projectId}/files`, files, onProgress),
+  files: (projectId) => request(`/api/projects/${projectId}/files`),
   run: (projectId, options) =>
     request(`/api/projects/${projectId}/run`, {
       method: "POST",

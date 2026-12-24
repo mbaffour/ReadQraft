@@ -34,6 +34,8 @@ jobs:
         with:
           node-version: "22"
       - run: npm ci
+      - run: npm --workspace frontend test
+      - run: npm --workspace desktop test
       - run: npm run frontend:build
       - name: Built asset URLs are relative
         run: node scripts/check-built-assets.mjs
