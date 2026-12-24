@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 
-from app.config import APP_VERSION
+from app.config import APP_VERSION, mock_tools_enabled
 from app.models.schemas import HealthResponse, ProjectResults, RunOptions, RunResponse, UploadResponse
 from app.pipeline.runner import TERMINAL_STATUSES, job_manager, project_results
 from app.security import ensure_within_directory, validate_project_id
@@ -37,7 +37,11 @@ def health() -> HealthResponse:
 def tools() -> dict:
     items = check_tools()
     required_missing = [tool.name for tool in items if tool.required and not tool.available]
-    return {"tools": [tool.model_dump() for tool in items], "required_missing": required_missing}
+    return {
+        "tools": [tool.model_dump() for tool in items],
+        "required_missing": required_missing,
+        "mock_mode": mock_tools_enabled(),
+    }
 
 
 @router.post("/projects")

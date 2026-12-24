@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -142,3 +143,18 @@ def test_cancel_endpoint_is_reachable(tmp_path, monkeypatch):
     monkeypatch.setenv("READQRAFT_DATA_DIR", str(tmp_path / "projects"))
     with TestClient(app) as client:
         assert client.post("/api/jobs/unknown/cancel").status_code == 404
+
+
+# REA-R1-30
+def test_tools_are_probed_side_by_side(monkeypatch):
+    from app.models.schemas import ToolStatus
+    from app.services import tools
+
+    def slow(name):
+        time.sleep(0.2)
+        return ToolStatus(name=name, available=True)
+
+    monkeypatch.setattr(tools, "check_tool", slow)
+    started = time.perf_counter()
+    assert [tool.name for tool in tools.check_tools()] == list(tools.TOOL_VERSION_ARGS)
+    assert time.perf_counter() - started < 0.6

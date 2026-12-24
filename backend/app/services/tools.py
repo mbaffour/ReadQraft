@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 from app.config import mock_tools_enabled, python_executable, tool_environment, tool_search_path
 from app.models.schemas import ToolStatus
@@ -97,7 +98,9 @@ def _apply_requirements(items: list[ToolStatus]) -> list[ToolStatus]:
 
 
 def check_tools() -> list[ToolStatus]:
-    return _apply_requirements([check_tool(name) for name in TOOL_VERSION_ARGS])
+    # Each probe starts a program (FastQC a JVM), so they are run side by side.
+    with ThreadPoolExecutor(max_workers=len(TOOL_VERSION_ARGS)) as pool:
+        return _apply_requirements(list(pool.map(check_tool, TOOL_VERSION_ARGS)))
 
 
 def tools_by_name() -> dict[str, ToolStatus]:
