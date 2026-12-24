@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import hashlib
 import importlib.util
 import json
 import random
@@ -21,7 +22,7 @@ from app.models.schemas import JobStatus, RunOptions, ToolStatus
 from app.pipeline import runner as runner_module
 from app.pipeline.runner import JobManager, project_results, run_pipeline
 from app.services.fastq import inspect_fastq
-from app.services.projects import create_project, read_project_state
+from app.services.projects import create_project, read_project_state, write_project_state
 
 STUBS = Path(__file__).parent / "stubs"
 HAS_CUTADAPT = importlib.util.find_spec("cutadapt") is not None
@@ -327,6 +328,18 @@ def test_the_cutadapt_line_records_where_its_report_went(project):
     _run(project, trimming_engine="cutadapt")
     line = next(l for l in (project / "reproducibility" / "commands.txt").read_text().splitlines() if "cutadapt" in l and ">" in l)
     assert "A.cutadapt.log" in line.split(" > ")[1]
+
+
+# REA-R1-28
+def test_checksums_include_the_hashes_taken_at_upload(project):
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    data = (project / "raw" / "A.fastq.gz").read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    write_project_state(project.name, {"files": [{"filename": "A.fastq.gz", "size_bytes": len(data), "sha256": digest}]})
+    _run(project)
+    text = (project / "reproducibility" / "checksums.tsv").read_text()
+    assert f"raw/A.fastq.gz\t{digest}\t{len(data)}" in text
+    assert "trimmed/ was not hashed" in text and "raw/ and trimmed/ were not hashed" not in text
 
 
 # REA-R1-29 / REA-R1-34

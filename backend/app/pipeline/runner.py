@@ -889,12 +889,21 @@ def _write_checksums(run: Run) -> None:
     if run.options.checksum_read_files:
         # Reading 60 GB of FASTQ again is only done on request (RQ-10, RQ-16).
         folders = ["raw", "trimmed", *folders]
+    else:
+        # The hashes of the raw reads were taken while they were copied in (REA-R1-28).
+        present = set(raw_fastq_names(root))
+        for item in read_project_state(run.project_id).get("files", []):
+            if item["filename"] in present:
+                lines.append(f"raw/{item['filename']}\t{item['sha256']}\t{item['size_bytes']}")
     for folder in folders:
         for path in sorted((root / folder).rglob("*")):
             if path.is_file() and path.name != "checksums.tsv":
                 lines.append(f"{path.relative_to(root).as_posix()}\t{sha256_file(path)}\t{path.stat().st_size}")
     if not run.options.checksum_read_files:
-        lines.append("# raw/ and trimmed/ were not hashed; tick 'checksum read files' to include them.")
+        lines.append(
+            "# raw/ hashes were taken when the files were added to the project. "
+            "trimmed/ was not hashed; tick 'checksum read files' to hash both now."
+        )
     (root / "reproducibility" / "checksums.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
