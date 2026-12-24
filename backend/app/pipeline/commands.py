@@ -52,6 +52,16 @@ def adapters(options: RunOptions, engine: str) -> tuple[list[str], list[str]]:
     return [], []
 
 
+def fastp_adapter_problem(options: RunOptions) -> str | None:
+    """fastp exits on any adapter character other than A, C, G or T (REA-R1-18)."""
+    if any("N" in (value or "") for value in (options.adapter_sequence, options.adapter_sequence_r2)):
+        return (
+            "fastp does not accept N in an adapter sequence. Remove the N bases, "
+            "or choose Cutadapt as the trimming engine."
+        )
+    return None
+
+
 def fastp_command(sample: DetectedSample, root: Path, options: RunOptions, executable: list[str] | None = None) -> list[str]:
     raw = root / "raw"
     trimmed = root / "trimmed"

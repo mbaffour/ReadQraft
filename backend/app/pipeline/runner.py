@@ -16,7 +16,14 @@ from typing import Any
 from app import __version__
 from app.config import APP_VERSION, mock_tools_enabled, tool_environment
 from app.models.schemas import DetectedSample, JobEvent, JobStatus, QualityEncoding, RunOptions, SampleStatus
-from app.pipeline.commands import cutadapt_command, describe_trimming, fastp_command, fastqc_command, multiqc_command
+from app.pipeline.commands import (
+    cutadapt_command,
+    describe_trimming,
+    fastp_adapter_problem,
+    fastp_command,
+    fastqc_command,
+    multiqc_command,
+)
 from app.security import ensure_within_directory
 from app.services.projects import create_project, project_root, read_project_state, write_project_state
 from app.services.fastq import inspect_project_reads
@@ -169,6 +176,8 @@ async def run_pipeline(manager: JobManager, job_id: str, project_id: str, option
                     + ". Install the missing tool(s) and run again. ReadQraft will not "
                     "substitute placeholder output for a real analysis."
                 )
+            if trimming_engine == "fastp" and fastp_adapter_problem(options):
+                raise RuntimeError(str(fastp_adapter_problem(options)))
         await _emit(manager, job_id, "running", "Detecting read pairing", f"Detected {len(samples)} sample(s).", 12)
         for sample in skipped:
             await _emit(

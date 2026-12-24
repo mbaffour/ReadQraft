@@ -10,6 +10,7 @@ from app.pipeline.commands import (
     ILLUMINA_ADAPTER_R2,
     cutadapt_command,
     describe_trimming,
+    fastp_adapter_problem,
     fastp_command,
     fastqc_command,
     multiqc_command,
@@ -117,7 +118,8 @@ def test_adapter_validation_rejects(bad):
 
 @pytest.mark.parametrize("good", ["ACGTN", "acgtn", ILLUMINA_ADAPTER_R1])
 def test_adapter_validation_accepts(good):
-    assert RunOptions(adapter_sequence=good).adapter_sequence == good
+    # Upper-cased, because fastp rejects lower-case adapters (REA-R1-18).
+    assert RunOptions(adapter_sequence=good).adapter_sequence == good.upper()
 
 
 # RQ-2: the methods sentence is derived from the argv itself.
@@ -184,6 +186,12 @@ def test_read_2_adapter(r1, r2, expected):
 def test_read_2_adapter_alone_is_refused():
     with pytest.raises(ValidationError, match="read 1 adapter"):
         RunOptions(adapter_sequence_r2="ACGTACGT")
+
+
+# REA-R1-18
+def test_settings_an_engine_cannot_use():
+    assert "does not accept N" in fastp_adapter_problem(RunOptions(adapter_sequence="ACGTNN"))
+    assert fastp_adapter_problem(RunOptions(adapter_sequence="acgtaa")) is None
 
 
 # REA-R1-07

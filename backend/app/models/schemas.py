@@ -6,10 +6,10 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-# Only unambiguous DNA bases (plus N, which fastp and cutadapt both treat as a
-# wildcard). Ambiguity codes such as R/Y/S/W are matched literally by fastp, so
-# an adapter containing them would silently never match (RQ-15).
-_ADAPTER_PATTERN = re.compile(r"^[ACGTNacgtn]+$")
+# Only unambiguous DNA bases, plus N, which cutadapt treats as a wildcard and
+# fastp refuses (checked once the engine is known, see fastp_adapter_problem).
+# Other ambiguity codes such as R/Y/S/W are not accepted at all (RQ-15).
+_ADAPTER_PATTERN = re.compile(r"^[ACGTN]+$")
 ADAPTER_MIN_LENGTH = 5
 ADAPTER_MAX_LENGTH = 100
 
@@ -93,7 +93,8 @@ class RunOptions(BaseModel):
     def _validate_adapter_sequence(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        value = value.strip()
+        # fastp rejects lower-case adapters, so there is one spelling only.
+        value = value.strip().upper()
         if not value:
             return None
         if not _ADAPTER_PATTERN.match(value):
