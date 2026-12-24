@@ -54,15 +54,24 @@ export const NUMBER_FIELDS = {
   threads: { label: "Thread count", min: 1, max: 128 }
 };
 
+// fastp exits on anything else (FASTP_QUALITY_MIN/MAX in backend/app/pipeline/commands.py, checked by a test).
+export const FASTP_QUALITY = { min: 1, max: 30 };
+
+/** The range of a number box for the engine that will run (REA-V1-01). */
+export function numberLimits(key, engine) {
+  return key === "phred_quality_threshold" && engine === "fastp" ? FASTP_QUALITY : NUMBER_FIELDS[key];
+}
+
 const ADAPTER_FIELDS = { adapter_sequence: "Adapter sequence", adapter_sequence_r2: "Read 2 adapter" };
 
 /** One message per invalid setting, keyed by option name. */
 export function validateOptions(options, engine) {
   const errors = {};
-  for (const [key, { label, min, max }] of Object.entries(NUMBER_FIELDS)) {
+  for (const [key, { label, max: anyEngine }] of Object.entries(NUMBER_FIELDS)) {
+    const { min, max } = numberLimits(key, engine);
     const text = String(options[key]).trim();
     if (!/^\d+$/.test(text) || Number(text) < min || Number(text) > max) {
-      errors[key] = `${label} must be a whole number from ${min} to ${max}.`;
+      errors[key] = `${label} must be a whole number from ${min} to ${max}${max === anyEngine ? "" : " for fastp. Cutadapt accepts 0 to 40"}.`;
     }
   }
   for (const [key, label] of Object.entries(ADAPTER_FIELDS)) {

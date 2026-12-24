@@ -1,6 +1,7 @@
 """Stand-in for fastp in the tests: keeps 9 reads in 10.
 
-Like fastp it counts R1 and R2 reads together in its JSON.
+Like fastp it counts R1 and R2 reads together in its JSON, and exits on a
+quality threshold outside 1 to 30 (fastp v1.3.6, src/options.cpp).
 """
 import gzip
 import json
@@ -12,6 +13,12 @@ args = sys.argv
 def value(flag):
     return args[args.index(flag) + 1]
 
+
+if "--cut_right" in args and not 1 <= int(value("--cut_right_mean_quality")) <= 30:
+    sys.exit(
+        "ERROR: the mean quality requirement for cutting by quality (--cut_right_mean_quality) "
+        "should be 1 ~ 30, suggest 15 ~ 20."
+    )
 
 total = kept = 0
 for source, target in (("-i", "-o"), ("-I", "-O")):

@@ -21,6 +21,11 @@ FASTP_FILTER_QUALITY = 15
 FASTP_FILTER_UNQUALIFIED_PERCENT = 40
 
 
+# fastp exits on a --cut_right_mean_quality outside this range (v1.3.6,
+# src/options.cpp). Cutadapt has no such limit (REA-V1-01).
+FASTP_QUALITY_MIN = 1
+FASTP_QUALITY_MAX = 30
+
 # fastp's default N filter (--n_base_limit), which is not passed but does apply.
 FASTP_N_BASE_LIMIT = 5
 
@@ -69,6 +74,16 @@ def fastp_adapter_problem(options: RunOptions) -> str | None:
             "or choose Cutadapt as the trimming engine."
         )
     return None
+
+
+def fastp_quality_problem(options: RunOptions) -> str | None:
+    """fastp exits on a sliding-window quality outside 1 to 30 (REA-V1-01)."""
+    if FASTP_QUALITY_MIN <= options.phred_quality_threshold <= FASTP_QUALITY_MAX:
+        return None
+    return (
+        f"fastp only accepts a quality threshold from {FASTP_QUALITY_MIN} to {FASTP_QUALITY_MAX}, "
+        f"not {options.phred_quality_threshold}. Change it, or choose Cutadapt as the trimming engine."
+    )
 
 
 def ignored_by_cutadapt(options: RunOptions) -> str | None:

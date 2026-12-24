@@ -11,6 +11,7 @@ from app.pipeline.commands import (
     cutadapt_command,
     describe_trimming,
     fastp_adapter_problem,
+    fastp_quality_problem,
     fastp_command,
     fastqc_command,
     ignored_by_cutadapt,
@@ -205,6 +206,14 @@ def test_settings_an_engine_cannot_use():
     assert fastp_adapter_problem(RunOptions(adapter_sequence="acgtaa")) is None
     assert "poly-G trimming or poly-X trimming" in ignored_by_cutadapt(RunOptions(poly_g_trimming=True, poly_x_trimming=True))
     assert ignored_by_cutadapt(RunOptions(poly_g_trimming=False)) is None
+
+
+# REA-V1-01
+def test_fastp_quality_range():
+    for threshold in (1, 20, 30):
+        assert fastp_quality_problem(RunOptions(phred_quality_threshold=threshold)) is None
+    for threshold in (0, 31, 40):
+        assert f"from 1 to 30, not {threshold}." in fastp_quality_problem(RunOptions(phred_quality_threshold=threshold))
 
 
 # REA-R1-07

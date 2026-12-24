@@ -15,6 +15,7 @@ Numbers that change:
 
 Fixed:
 
+- fastp refuses a quality threshold outside 1 to 30. The form and the run now say so before anything starts; 0 and 31 to 40 were accepted, failed every sample, and a rerun lost the earlier results. Cutadapt still takes 0 to 40.
 - The packaged desktop app no longer opens a blank window.
 - The two files of a pair must have matching read names and read counts; otherwise the sample is left out with a reason.
 - One empty, damaged or mismatched file leaves out its own sample only.

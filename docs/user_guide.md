@@ -21,8 +21,8 @@ Before anything runs, ReadQraft reads the first records of every file. It checks
 
 The **Phred quality threshold** (Q20) trims reads; it is not a read filter. The two engines do not trim in the same way:
 
-- fastp (`--cut_right --cut_right_window_size 4 --cut_right_mean_quality 20`) scans from the 5' end and cuts each read at the first 4-base window whose mean quality is below the threshold.
-- Cutadapt (`-q 20`) trims back from the 3' end with a running sum, so a short dip in the middle of a read is kept.
+- fastp (`--cut_right --cut_right_window_size 4 --cut_right_mean_quality 20`) scans from the 5' end and cuts each read at the first 4-base window whose mean quality is below the threshold. It accepts 1 to 30 only.
+- Cutadapt (`-q 20`) trims back from the 3' end with a running sum, so a short dip in the middle of a read is kept. ReadQraft accepts 0 to 40 for it; 0 turns quality trimming off.
 
 fastp therefore usually removes more. fastp's separate read filter is pinned to its own defaults (`--qualified_quality_phred 15 --unqualified_percent_limit 40`) and does not follow this setting.
 

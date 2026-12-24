@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import {
-  NUMBER_FIELDS, PRESETS, buildPayload, defaultOptions, describeApiError, formatBytes, hiddenSettings,
+  FASTP_QUALITY, NUMBER_FIELDS, PRESETS, buildPayload, defaultOptions, describeApiError, formatBytes, hiddenSettings,
   matchingPreset, qualityHelp, resetHidden, runBlocker, validateOptions
 } from "../src/lib/options.js";
 
@@ -19,9 +19,22 @@ test("the defaults are valid and are sent as numbers", () => {
 // REA-R1-16
 test("out-of-range, empty and non-integer numbers are refused with the range", () => {
   for (const value of ["50", "", "-1", "2.5", "x"]) {
-    const errors = validateOptions(options({ phred_quality_threshold: value }), "fastp");
+    const errors = validateOptions(options({ phred_quality_threshold: value }), "cutadapt");
     assert.equal(errors.phred_quality_threshold, "Phred quality threshold must be a whole number from 0 to 40.");
   }
+});
+
+// REA-V1-01
+test("fastp takes a quality threshold of 1 to 30 only, Cutadapt 0 to 40", () => {
+  const problem = (value, engine) => validateOptions(options({ phred_quality_threshold: value }), engine).phred_quality_threshold;
+  for (const value of ["1", "30"]) assert.equal(problem(value, "fastp"), undefined);
+  for (const value of ["0", "31", "40", "50"]) {
+    assert.equal(problem(value, "fastp"), "Phred quality threshold must be a whole number from 1 to 30 for fastp. Cutadapt accepts 0 to 40.");
+  }
+  for (const value of ["0", "40"]) assert.equal(problem(value, "cutadapt"), undefined);
+  for (const preset of PRESETS) assert.deepEqual(validateOptions(options(preset.options), "fastp"), {});
+  const commands = fs.readFileSync(new URL("../../backend/app/pipeline/commands.py", import.meta.url), "utf8");
+  assert.match(commands, new RegExp(`FASTP_QUALITY_MIN = ${FASTP_QUALITY.min}\\nFASTP_QUALITY_MAX = ${FASTP_QUALITY.max}\\n`));
 });
 
 test("a 422 answer becomes a sentence, never [object Object]", () => {

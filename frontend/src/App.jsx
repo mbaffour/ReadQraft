@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Activity, Archive, Beaker, CheckCircle2, Copy, Download, FileDown, FolderOpen, Play, Square, Trash2, UploadCloud, Wrench } from "lucide-react";
 import { api, apiBase, withToken } from "./api/client";
 import {
-  NUMBER_FIELDS, PRESETS, buildPayload, defaultOptions, formatBytes, hiddenSettings, matchingPreset,
+  NUMBER_FIELDS, PRESETS, buildPayload, defaultOptions, formatBytes, hiddenSettings, matchingPreset, numberLimits,
   qualityHelp, resetHidden, runBlocker, validateOptions
 } from "./lib/options";
 import "./styles/main.css";
@@ -476,10 +476,14 @@ function Options({ mode, options, setOptions, errors, engine }) {
   const cutadapt = engine === "cutadapt";
   const field = (key) => ({ "aria-invalid": Boolean(errors[key]), "aria-describedby": errors[key] ? `${key}-error` : undefined });
   const problem = (key) => (errors[key] ? <span className="field-error" id={`${key}-error`}>{errors[key]}</span> : null);
+  const numberRange = (key) => {
+    const { min, max } = numberLimits(key, engine);
+    return { min, max };
+  };
   const number = (key, help, disabled = false) => (
     <label>
       <Term term={NUMBER_FIELDS[key].label} help={help} />
-      <input type="number" min={NUMBER_FIELDS[key].min} max={NUMBER_FIELDS[key].max} step={1} value={options[key]} disabled={disabled} onChange={(e) => update(key, e.target.value)} {...field(key)} />
+      <input type="number" {...numberRange(key)} step={1} value={options[key]} disabled={disabled} onChange={(e) => update(key, e.target.value)} {...field(key)} />
       {problem(key)}
     </label>
   );

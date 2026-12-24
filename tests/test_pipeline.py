@@ -192,6 +192,36 @@ def test_a_run_refused_before_it_starts_keeps_the_earlier_results(project):
     assert results["status"] == "complete" and results["trimmed_files"]
 
 
+# REA-V1-01: fastp exits on a threshold outside 1 to 30, the stub does too.
+@pytest.mark.parametrize("threshold", [0, 31, 40])
+def test_a_quality_threshold_fastp_refuses_keeps_the_earlier_results(project, threshold):
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    _run(project)
+    before = {path.name: path.read_bytes() for path in (project / "trimmed").iterdir()}
+    events, results = _run(project, phred_quality_threshold=threshold)
+    assert events[-1].status == "failed" and "from 1 to 30" in events[-1].message
+    assert results["status"] == "complete" and results["trimmed_files"]
+    assert {path.name: path.read_bytes() for path in (project / "trimmed").iterdir()} == before
+    assert (project / "reproducibility.zip").exists()
+
+
+@pytest.mark.parametrize("threshold", [1, 30])
+def test_fastp_runs_at_the_ends_of_its_quality_range(project, threshold):
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    events, _ = _run(project, phred_quality_threshold=threshold)
+    assert events[-1].status == "complete"
+
+
+@needs_cutadapt
+@pytest.mark.parametrize("threshold", [0, 40])
+def test_cutadapt_takes_the_whole_quality_range(project, monkeypatch, threshold):
+    # Also when fastp was asked for and Cutadapt stands in for it.
+    monkeypatch.setattr(runner_module, "tools_by_name", lambda: _tools(fastp=False))
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    events, _ = _run(project, phred_quality_threshold=threshold, minimum_read_length=1)
+    assert events[-1].status == "complete"
+
+
 # REA-R1-06
 @needs_cutadapt
 def test_quality_encoding_is_decided_per_sample(project):

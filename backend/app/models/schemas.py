@@ -70,7 +70,8 @@ class RunOptions(BaseModel):
     trimming_engine: str = "fastp"
     # A quality *trim* threshold on both engines, but not the same algorithm:
     # fastp cuts from the first sliding window whose mean is below it, cutadapt
-    # -q runs a running sum from the 3' end. See docs/user_guide.md.
+    # -q runs a running sum from the 3' end. See docs/user_guide.md. fastp takes only
+    # 1 to 30, checked once the engine is known (commands.fastp_quality_problem).
     phred_quality_threshold: int = Field(default=20, ge=0, le=40)
     quality_trim_window: int = Field(default=4, ge=1, le=1000)
     minimum_read_length: int = Field(default=50, ge=1, le=10000)

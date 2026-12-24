@@ -24,6 +24,7 @@ from app.pipeline.commands import (
     describe_trimming,
     fastp_adapter_problem,
     fastp_command,
+    fastp_quality_problem,
     fastqc_command,
     ignored_by_cutadapt,
     multiqc_command,
@@ -234,8 +235,9 @@ async def _run_steps(run: Run) -> None:
                 + ". Install the missing tool(s) and run again. ReadQraft will not "
                 "substitute placeholder output for a real analysis."
             )
-        if engine == "fastp" and fastp_adapter_problem(options):
-            raise RuntimeError(str(fastp_adapter_problem(options)))
+        problem = fastp_adapter_problem(options) or fastp_quality_problem(options)
+        if engine == "fastp" and problem:
+            raise RuntimeError(problem)
     run.engine = engine or options.trimming_engine.lower()
 
     # Nothing has been written yet, so a run refused above leaves the previous
