@@ -271,6 +271,17 @@ def test_reports_and_trimmed_files_can_be_found(project):
     assert "qc_raw/A_R1_fastqc.html" in names and "qc_trimmed/A_R1.trimmed_fastqc.html" in names
 
 
+# REA-R1-19
+def test_a_lone_r1_file_can_be_run_as_single_end(project):
+    _single(project / "raw" / "A_S1_L001_R1_001.fastq.gz", n=20)
+    assert _run(project)[0][-1].status == "failed"  # skipping stays the default
+    events, results = _run(project, unpaired_as_single_end=True)
+    assert events[-1].status == "complete"
+    row = _rows(results)["A_S1_L001"]
+    assert (row["status"], row["reads_before"], row["unit"]) == ("single-end", 20, "reads")
+    assert "analysed as single-end, as requested" in row["note"]
+
+
 # REA-R1-24
 def test_one_empty_file_does_not_stop_the_others(project):
     _single(project / "raw" / "Good.fastq.gz", n=20)

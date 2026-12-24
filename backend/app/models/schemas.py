@@ -82,6 +82,9 @@ class RunOptions(BaseModel):
     poly_g_trimming: bool | None = None
     poly_x_trimming: bool = False
     quality_encoding: QualityEncoding = QualityEncoding.auto
+    # Analyse a file whose mate is missing as a single-end library instead of
+    # skipping it. bcl2fastq names ordinary single-end files *_R1_001 (REA-R1-19).
+    unpaired_as_single_end: bool = False
     threads: int = Field(default=4, ge=1, le=128)
     keep_intermediate_files: bool = True
     generate_methods_text: bool = True

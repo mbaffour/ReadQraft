@@ -37,7 +37,7 @@ from app.services.projects import (
     write_project_state,
 )
 from app.services.fastq import FastqInspection, inspect_project_reads, library_encoding, mates_problem
-from app.services.samples import detect_samples
+from app.services.samples import as_single_end, detect_samples
 from app.services.tools import missing_required_tools, tools_by_name
 from app.utils.checksums import sha256_file
 
@@ -208,6 +208,8 @@ async def _run_steps(run: Run) -> None:
     if not raw_files:
         raise RuntimeError("No FASTQ files were uploaded.")
     samples = detect_samples(raw_files)
+    if options.unpaired_as_single_end:
+        samples = [as_single_end(sample) for sample in samples]
 
     run.use_mock = mock_tools_enabled()
     # Mock mode is never inferred from a missing tool. It is only ever on when a
