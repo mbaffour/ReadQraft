@@ -9,7 +9,7 @@ ReadQraft is a privacy-preserving desktop application for FASTQ/FASTQ.gz read qu
 ReadQraft is for wet-lab and computational biologists who need a dependable local workflow for:
 
 - FastQC [checks sequencing read quality]
-- fastp [adapter trimming and quality trimming]
+- fastp or Cutadapt [adapter trimming and quality trimming]
 - MultiQC [combines QC reports into one summary]
 - reproducibility ZIPs with commands, versions, checksums, logs, and methods text
 
@@ -61,7 +61,10 @@ npm run desktop:dev
 Run tests:
 
 ```bash
+pip install -r tests/requirements.txt   # adds Cutadapt, so that its tests are not skipped
 PYTHONPATH=backend pytest tests
+npm --workspace frontend test
+npm --workspace desktop test
 ```
 
 ## Tool Setup
@@ -69,13 +72,8 @@ PYTHONPATH=backend pytest tests
 For real analyses, install:
 
 - FastQC
-- fastp
+- fastp or Cutadapt (fastp is used when both are present, unless Cutadapt is chosen in Advanced Mode)
 - MultiQC
-
-Optional future engines:
-
-- Cutadapt
-- Trimmomatic
 
 The backend checks tool availability at `/api/tools`. If required tools are missing, the UI shows a Tool Setup panel instead of a terminal error.
 
@@ -98,18 +96,20 @@ Tool engine strategy:
 
 1. Open ReadQraft.
 2. Select FASTQ files [raw sequencing read files].
-3. Confirm detected single-end or paired-end reads [R1 and R2 read files from the same sample].
+3. Check the sample table: every file is listed once, as single-end or paired-end [R1 and R2 read files from the same sample]. A file without its mate is skipped unless you tick "Analyse files without a mate as single-end".
 4. Use the Illumina short-read default preset.
 5. Click Run.
-6. Review progress, reports, and the reproducibility ZIP.
+6. Download the trimmed reads, reports and reproducibility ZIP, or open the project folder.
+
+New analysis starts a separate project. Choose files adds to the current one. Running the same project again replaces its trimmed reads and reports.
 
 ## Advanced Mode Walkthrough
 
-Advanced Mode exposes Phred quality threshold [base-call confidence cutoff], minimum read length [shortest read kept after trimming], adapter sequence [known adapter sequence to remove], poly-G/poly-X trimming, thread count, intermediate file handling, and command preview.
+Advanced Mode exposes Phred quality threshold [base-call confidence cutoff], minimum read length [shortest read kept after trimming], read 1 and read 2 adapter sequences [known adapter sequences to remove], poly-G/poly-X trimming, quality encoding, thread count, and intermediate file handling.
 
 ## Outputs
 
-Each project folder contains:
+Each project folder (`~/.readqraft/projects/<id>`, shown with the results) contains:
 
 - `raw/`
 - `qc_raw/`

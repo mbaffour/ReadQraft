@@ -14,15 +14,21 @@ FastQC was not found [the app could not locate the quality-check tool]. The Tool
 
 ## FASTQ Pair Not Detected
 
-Use common R1/R2 naming patterns such as `Sample_R1.fastq.gz` and `Sample_R2.fastq.gz`. If an R2 file is missing [paired-end reads require both forward and reverse files], ReadQraft skips that sample with a warning and analyses the rest. Add the matching file, or rename the file without a mate marker to analyse it as single-end.
+Use common R1/R2 naming patterns such as `Sample_R1.fastq.gz` and `Sample_R2.fastq.gz`. If an R2 file is missing [paired-end reads require both forward and reverse files], ReadQraft skips that sample with a warning and analyses the rest. Add the matching file, or tick "Analyse files without a mate as single-end" if it is a single-end library (bcl2fastq names those `*_R1_001.fastq.gz` too).
+
+The last R1/R2 in a name is the mate, so `WT_R1_R2.fastq.gz` is mate 2 of `WT_R1`. Lanes and `_001`/`_002` chunks are not merged; each is its own sample.
+
+## Two Files "Are Not Mates Of The Same Library"
+
+`rep_1.fastq.gz` and `rep_2.fastq.gz` are the usual names of the two mates of one paired-end run, so ReadQraft pairs them, then compares the read names in both files. If they differ, the sample is left out, because trimming unrelated files as a pair gives wrong results without any error. Rename single-end replicates to `rep1`, `rep2` and add them again.
 
 ## A File Was Renamed On Upload
 
-Filenames are sanitised, so `Phage A_R1.fastq.gz` and `Phage_A_R1.fastq.gz` would otherwise collide. ReadQraft resolves the collision by appending `_1`, `_2` and tells you which file was renamed. Use **Remove these files and start over** in the Select reads panel if that is not what you wanted.
+Filenames are sanitised, so `Phage A_R1.fastq.gz` and `Phage_A_R1.fastq.gz` would otherwise collide. ReadQraft resolves the collision by adding `_copy2` before the mate marker (`Phage_A_copy2_R1.fastq.gz`) and tells you which file was renamed. Capital letters and the extension are ignored when names are compared. Use **Remove these files and start over** in the Select reads panel if that is not what you wanted.
 
 ## Analysis Failed
 
-Open View technical log. The main UI explains what happened and why it matters; the technical log includes stdout/stderr and return codes.
+Open View technical log. The page says what failed; the technical log adds the last lines the tool printed. The command log of a failed or cancelled run can be downloaded, and `logs/commands.json` in the project folder has every command with its return code and output. One bad file leaves out only its own sample; the others are analysed.
 
 ## Reports Not Opening
 
@@ -30,7 +36,7 @@ Confirm the analysis completed and that report files exist in the project folder
 
 ## Large Files Are Slow
 
-Large FASTQ.gz files can take time to trim and re-check. Increase thread count [number of CPU cores used] in Advanced Mode if your computer has available cores. Checksums cover the report, log and reproducibility files by default; tick "checksum read files" in Advanced Mode to also hash every raw and trimmed FASTQ, which is thorough but slow on large datasets.
+Large FASTQ.gz files can take time to trim and re-check. Increase thread count [number of CPU cores used] in Advanced Mode if your computer has available cores. Raw files are hashed while they are added, and those hashes are written to `checksums.tsv`. Tick "checksum read files" in Advanced Mode to hash the raw and trimmed FASTQ files again after the run, which is slow on large datasets.
 
 ## Windows Security Warning
 

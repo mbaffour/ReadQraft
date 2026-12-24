@@ -5,9 +5,12 @@ import shutil
 import sys
 from pathlib import Path
 
+from app import __version__
+
 
 APP_NAME = "ReadQraft"
-APP_VERSION = "0.1.0"
+# The one version number: backend/app/__init__.py. tests/test_version.py checks the others.
+APP_VERSION = __version__
 HOST = "127.0.0.1"
 
 

@@ -26,12 +26,17 @@ the API is unauthenticated, as before.
 - `GET /api/tools`
 - `POST /api/projects`
 - `POST /api/projects/{project_id}/files`
+- `GET /api/projects/{project_id}/files` - every file in the project and the samples they form
 - `POST /api/projects/{project_id}/run`
 - `GET /api/jobs/{job_id}`
 - `GET /api/jobs/{job_id}/events`
 - `POST /api/jobs/{job_id}/cancel`
 - `GET /api/projects/{project_id}/results`
 - `GET /api/projects/{project_id}/download`
+- `GET /api/projects/{project_id}/reports/{folder}/{filename}` - HTML, shown in place
+- `GET /api/projects/{project_id}/files/{folder}/{filename}` - `trimmed`, `reproducibility` or `logs`, as a download
+
+A project with a running job answers 409 to run, upload and delete.
 
 ## Data Layout
 
