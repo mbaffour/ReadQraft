@@ -23,6 +23,8 @@ def main() -> None:
         # Download links and the event stream carry the API token in their query
         # string, and the launcher copies this output to a log file (REA-R1-38).
         access_log=False,
+        # Do not wait for an open event stream before stopping the running tools.
+        timeout_graceful_shutdown=2,
     )
 
 

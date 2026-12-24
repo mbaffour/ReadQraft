@@ -3,8 +3,11 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import os
 import platform
 import re
+import signal
+import subprocess
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -90,16 +93,25 @@ class JobManager:
         kept running the tool to completion, writing into trimmed/ long after
         the UI said the run had been cancelled (RQ-7).
         """
+        if job_id in self.cancelled:
+            # A second cancel would interrupt the clean-up of the first.
+            return
         self.cancelled.add(job_id)
         proc = self.processes.get(job_id)
-        if proc is not None and proc.returncode is None:
-            try:
-                proc.terminate()
-            except ProcessLookupError:  # pragma: no cover - already gone
-                pass
+        if proc is not None:
+            _signal_process(proc)
         task = self.tasks.get(job_id)
         if task:
             task.cancel()
+
+    async def shutdown(self) -> None:
+        """Stop every running job when the app quits, so no tool outlives it (REA-R1-35)."""
+        active = [job_id for job_id, status in self.jobs.items() if status.status not in TERMINAL_STATUSES]
+        for job_id in active:
+            self.cancel(job_id)
+        tasks = [self.tasks[job_id] for job_id in active if job_id in self.tasks]
+        if tasks:
+            await asyncio.wait(tasks, timeout=TERMINATE_GRACE_SECONDS + 3)
 
 
 job_manager = JobManager()
@@ -340,6 +352,9 @@ async def _run_or_mock(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=tool_environment(),
+        # Its own process group, so that stopping a wrapper script or launcher
+        # (FastQC is a Perl script that starts Java) also stops what it started.
+        start_new_session=os.name == "posix",
     )
     manager.register_process(job_id, proc)
     try:
@@ -366,21 +381,31 @@ async def _run_or_mock(
         )
 
 
+def _signal_process(proc: asyncio.subprocess.Process, force: bool = False) -> None:
+    """Signal a tool and everything it started."""
+    if proc.returncode is not None:
+        return
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
+        else:  # pragma: no cover - Windows only
+            # Windows has no process groups to signal; taskkill /T walks the tree.
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
+    except (ProcessLookupError, PermissionError):
+        # Already gone. macOS answers "not permitted" for a group whose only
+        # member has exited but has not been reaped yet.
+        pass
+
+
 async def _stop_process(proc: asyncio.subprocess.Process) -> None:
     """Terminate, then kill if the tool does not stop in time."""
     if proc.returncode is not None:
         return
-    try:
-        proc.terminate()
-    except ProcessLookupError:  # pragma: no cover - already gone
-        return
+    _signal_process(proc)
     try:
         await asyncio.wait_for(proc.wait(), timeout=TERMINATE_GRACE_SECONDS)
     except asyncio.TimeoutError:
-        try:
-            proc.kill()
-        except ProcessLookupError:  # pragma: no cover - already gone
-            return
+        _signal_process(proc, force=True)
         await proc.wait()
 
 

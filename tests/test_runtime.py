@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import time
 
@@ -143,6 +144,44 @@ def test_cancel_endpoint_is_reachable(tmp_path, monkeypatch):
     monkeypatch.setenv("READQRAFT_DATA_DIR", str(tmp_path / "projects"))
     with TestClient(app) as client:
         assert client.post("/api/jobs/unknown/cancel").status_code == 404
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+# REA-R1-35
+@pytest.mark.skipif(os.name != "posix", reason="process groups are POSIX; Windows uses taskkill /T")
+def test_quitting_stops_the_tool_and_everything_it_started(tmp_path, monkeypatch):
+    monkeypatch.setenv("READQRAFT_DATA_DIR", str(tmp_path / "projects"))
+    marker = tmp_path / "pid"
+    # A launcher that starts the real program, as FastQC's Perl script starts Java.
+    child = f"import os,time,pathlib; pathlib.Path({str(marker)!r}).write_text(str(os.getpid())); time.sleep(60)"
+    launcher = f"import subprocess,sys; subprocess.run([sys.executable, '-c', {child!r}])"
+
+    async def main():
+        manager = JobManager()
+        manager.jobs["job"] = JobStatus(job_id="job", project_id="rq_x", status="running", progress=0, current_step="Running")
+        manager.tasks["job"] = asyncio.create_task(
+            runner_module._run_or_mock(manager, "job", [sys.executable, "-c", launcher], tmp_path, [], False, "S1")
+        )
+        for _ in range(300):
+            if marker.exists() and marker.read_text():
+                break
+            await asyncio.sleep(0.02)
+        await manager.shutdown()
+
+    asyncio.run(main())
+    pid = int(marker.read_text())
+    for _ in range(100):
+        if not _alive(pid):
+            break
+        time.sleep(0.02)
+    assert not _alive(pid)
 
 
 # REA-R1-38

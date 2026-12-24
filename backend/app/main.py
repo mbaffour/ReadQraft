@@ -1,17 +1,25 @@
 from __future__ import annotations
 
 import secrets
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.config import APP_VERSION, api_token
+from app.pipeline.runner import job_manager
 from app.routes.api import router
 from app.security import InvalidRequestError
 
 
-app = FastAPI(title="ReadQraft local API", version=APP_VERSION)
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    yield
+    await job_manager.shutdown()
+
+
+app = FastAPI(title="ReadQraft local API", version=APP_VERSION, lifespan=lifespan)
 
 # The backend binds to 127.0.0.1 only. `null` is dropped from the allowed
 # origins because that is what sandboxed iframes and data: documents send, and
