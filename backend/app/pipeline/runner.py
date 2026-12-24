@@ -166,6 +166,7 @@ class Run:
     last_detail: str = ""
     # True once the outputs of an earlier run have been removed.
     cleared: bool = False
+    no_multiqc_report: bool = False
 
     async def emit(self, step: str, message: str, progress: int, sample_id: str | None = None, level: str = "info", detail: str | None = None) -> None:
         if level == "warning":
@@ -296,6 +297,10 @@ async def _run_steps(run: Run) -> None:
             "<html><body><h1>" + MOCK_BANNER + "</h1><p>" + MOCK_EXPLANATION + "</p></body></html>",
             encoding="utf-8",
         )
+    elif not (root / "multiqc" / "multiqc_report.html").exists():
+        # MultiQC exits normally when it recognises none of the reports.
+        run.no_multiqc_report = True
+        await run.emit(step, "MultiQC found no reports it could combine, so there is no combined report. The separate reports are listed in the results.", 78, level="warning")
     if not options.keep_intermediate_files and not run.use_mock:
         removed = await asyncio.to_thread(_remove_intermediate_files, root)
         await run.emit(step, f"Removed {removed} intermediate FastQC archive(s); the HTML reports were kept.", 80)
@@ -817,12 +822,15 @@ def _methods_text(run: Run, samples: list[DetectedSample]) -> str:
     not_analysed = f"Not analysed: {', '.join(omitted)}. " if omitted else ""
     unchecked = [name for name, notes in run.notes.items() if any("Post-trim FastQC" in note for note in notes)]
     exception = f" (not completed for {', '.join(unchecked)})" if unchecked else ""
+    combined = f", and QC summaries were aggregated using MultiQC ({version('multiqc')})"
+    if run.no_multiqc_report:
+        combined = ""
     return (
         f"Raw FASTQ reads were assessed using FastQC ({version('fastqc')}). "
         f"Adapter and quality trimming were performed using {run.engine} ({version(run.engine)}), "
         f"{trimming}"
         f"{not_analysed}"
-        f"Trimmed reads were reassessed using FastQC{exception}, and QC summaries were aggregated using MultiQC ({version('multiqc')}). "
+        f"Trimmed reads were reassessed using FastQC{exception}{combined}. "
         "Tool versions, the full command lines, logs, and file checksums were recorded for reproducibility "
         "and are included in the ReadQraft reproducibility package."
         + _citations(run.engine)

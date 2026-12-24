@@ -182,7 +182,9 @@ def project_file(project_id: str, folder: str, filename: str) -> FileResponse:
     if not path.exists():
         raise HTTPException(status_code=404, detail="File not found.")
     # Sent as an attachment: a link that opens in place replaces the whole app.
-    return FileResponse(path, filename=path.name)
+    # Trimmed reads are sent as plain bytes so that no browser unpacks the .gz.
+    media_type = "application/octet-stream" if folder == "trimmed" else None
+    return FileResponse(path, filename=path.name, media_type=media_type)
 
 
 @router.delete("/projects/{project_id}")

@@ -370,3 +370,17 @@ def test_no_state_of_the_old_run_survives_in_project_json(project):
     (project / "raw" / "A.fastq.gz").rename(project / "raw" / "B.fastq.gz")
     _run(project)
     assert [row["sample_id"] for row in read_project_state(project.name)["results"]["samples"]] == ["B"]
+
+
+def test_multiqc_without_a_report_is_not_claimed(project, monkeypatch):
+    def silent():
+        tools = _tools()
+        tools["multiqc"].invocation = [sys.executable, "-c", "pass"]
+        return tools
+
+    monkeypatch.setattr(runner_module, "tools_by_name", silent)
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    events, results = _run(project)
+    assert events[-1].status == "complete"
+    assert any("no combined report" in warning for warning in results["warnings"])
+    assert "aggregated using MultiQC" not in results["methods_text"]
