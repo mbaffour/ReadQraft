@@ -12,7 +12,14 @@ from app.config import APP_VERSION
 from app.models.schemas import HealthResponse, ProjectResults, RunOptions, RunResponse, UploadResponse
 from app.pipeline.runner import TERMINAL_STATUSES, job_manager, project_results
 from app.security import ensure_within_directory, validate_project_id
-from app.services.projects import cleanup_project, create_project, project_root, save_uploads
+from app.services.projects import (
+    cleanup_project,
+    create_project,
+    project_files,
+    project_root,
+    raw_fastq_names,
+    save_uploads,
+)
 from app.services.samples import detect_samples
 from app.services.tools import check_tools
 
@@ -38,13 +45,30 @@ def create_new_project() -> dict:
     return {"project_id": project_id}
 
 
+def _project_reads(project_id: str, warnings: list[str]) -> UploadResponse:
+    # Samples are detected over the whole project, not the last batch, so adding
+    # R1 and then R2 gives one pair (REA-R1-14).
+    return UploadResponse(
+        project_id=project_id,
+        files=project_files(project_id),
+        samples=detect_samples(raw_fastq_names(project_root(project_id))),
+        warnings=warnings,
+    )
+
+
+@router.get("/projects/{project_id}/files", response_model=UploadResponse)
+def list_files(project_id: str) -> UploadResponse:
+    if not project_root(project_id).exists():
+        raise HTTPException(status_code=404, detail="Project not found.")
+    return _project_reads(project_id, [])
+
+
 @router.post("/projects/{project_id}/files", response_model=UploadResponse)
 async def upload_files(project_id: str, files: list[UploadFile] = File(...)) -> UploadResponse:
     try:
         validate_project_id(project_id)
-        uploaded, warnings = await save_uploads(project_id, files)
-        samples = detect_samples([item.filename for item in uploaded])
-        return UploadResponse(project_id=project_id, files=uploaded, samples=samples, warnings=warnings)
+        _, warnings = await save_uploads(project_id, files)
+        return _project_reads(project_id, warnings)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
