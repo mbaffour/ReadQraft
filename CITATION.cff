@@ -10,7 +10,7 @@ authors:
     given-names: Michael Baffour
 repository-code: "https://github.com/mbaffour/ReadQraft"
 license: MIT
-version: 0.3.0
+version: 0.3.1
 keywords:
   - FASTQ
   - quality control
