@@ -145,6 +145,17 @@ def test_cancel_endpoint_is_reachable(tmp_path, monkeypatch):
         assert client.post("/api/jobs/unknown/cancel").status_code == 404
 
 
+# REA-R1-38
+def test_the_token_is_not_logged(monkeypatch):
+    from app import serve
+
+    seen = {}
+    monkeypatch.setattr(serve.uvicorn, "run", lambda app, **kwargs: seen.update(kwargs))
+    monkeypatch.setattr(sys, "argv", ["serve"])
+    serve.main()
+    assert seen["access_log"] is False
+
+
 # REA-R1-30
 def test_tools_are_probed_side_by_side(monkeypatch):
     from app.models.schemas import ToolStatus

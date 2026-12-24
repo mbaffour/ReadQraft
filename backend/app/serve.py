@@ -15,7 +15,15 @@ def main() -> None:
     args = parser.parse_args()
     if args.host != "127.0.0.1":
         raise SystemExit("ReadQraft backend must bind to 127.0.0.1.")
-    uvicorn.run(readqraft_app, host=args.host, port=args.port, log_level="info")
+    uvicorn.run(
+        readqraft_app,
+        host=args.host,
+        port=args.port,
+        log_level="info",
+        # Download links and the event stream carry the API token in their query
+        # string, and the launcher copies this output to a log file (REA-R1-38).
+        access_log=False,
+    )
 
 
 if __name__ == "__main__":
