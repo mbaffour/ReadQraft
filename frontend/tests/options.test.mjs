@@ -29,7 +29,7 @@ test("fastp takes a quality threshold of 1 to 30 only, Cutadapt 0 to 40", () => 
   const problem = (value, engine) => validateOptions(options({ phred_quality_threshold: value }), engine).phred_quality_threshold;
   for (const value of ["1", "30"]) assert.equal(problem(value, "fastp"), undefined);
   for (const value of ["0", "31", "40", "50"]) {
-    assert.equal(problem(value, "fastp"), "Phred quality threshold must be a whole number from 1 to 30 for fastp. Cutadapt accepts 0 to 40.");
+    assert.equal(problem(value, "fastp"), "Phred quality threshold must be a whole number from 1 to 30 for fastp. Cutadapt (Advanced Mode) accepts 0 to 40.");
   }
   for (const value of ["0", "40"]) assert.equal(problem(value, "cutadapt"), undefined);
   for (const preset of PRESETS) assert.deepEqual(validateOptions(options(preset.options), "fastp"), {});

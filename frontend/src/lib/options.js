@@ -71,7 +71,7 @@ export function validateOptions(options, engine) {
     const { min, max } = numberLimits(key, engine);
     const text = String(options[key]).trim();
     if (!/^\d+$/.test(text) || Number(text) < min || Number(text) > max) {
-      errors[key] = `${label} must be a whole number from ${min} to ${max}${max === anyEngine ? "" : " for fastp. Cutadapt accepts 0 to 40"}.`;
+      errors[key] = `${label} must be a whole number from ${min} to ${max}${max === anyEngine ? "" : " for fastp. Cutadapt (Advanced Mode) accepts 0 to 40"}.`;
     }
   }
   for (const [key, label] of Object.entries(ADAPTER_FIELDS)) {
