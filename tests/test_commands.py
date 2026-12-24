@@ -136,6 +136,18 @@ def test_describe_trimming_reports_cutadapt_algorithm():
     assert ILLUMINA_ADAPTER_R1 in text
 
 
+# REA-R1-08: fastp trims adapters unless it is told not to.
+@pytest.mark.parametrize("sample", [PAIRED, SINGLE])
+def test_auto_detect_off_turns_fastp_adapter_trimming_off(sample):
+    cmd = fastp_command(sample, Path("/p"), RunOptions(auto_detect_adapters=False))
+    assert "--disable_adapter_trimming" in cmd and "--detect_adapter_for_pe" not in cmd
+    assert "adapter trimming was turned off" in describe_trimming(cmd)
+    # Still on by default, and when a sequence is typed.
+    assert "--disable_adapter_trimming" not in fastp_command(sample, Path("/p"), RunOptions())
+    typed = RunOptions(auto_detect_adapters=False, adapter_sequence="ACGTACGT")
+    assert "--disable_adapter_trimming" not in fastp_command(sample, Path("/p"), typed)
+
+
 # REA-R1-07
 def test_single_end_is_never_described_as_pairs():
     for command in (fastp_command, cutadapt_command):

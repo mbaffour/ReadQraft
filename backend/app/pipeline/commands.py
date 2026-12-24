@@ -73,12 +73,15 @@ def fastp_command(sample: DetectedSample, root: Path, options: RunOptions, execu
     adapter_r1, adapter_r2 = adapter_pair(options, "fastp")
     if paired:
         cmd.extend(["-I", str(raw / sample.r2_file), "-O", str(trimmed / f"{base}_R2.trimmed.fastq.gz")])
-        if options.auto_detect_adapters and not adapter_r1:
-            cmd.append("--detect_adapter_for_pe")
     if adapter_r1:
         cmd.extend(["--adapter_sequence", adapter_r1])
         if paired and adapter_r2:
             cmd.extend(["--adapter_sequence_r2", adapter_r2])
+    elif not options.auto_detect_adapters:
+        # fastp trims adapters by default; without this flag "off" did nothing (REA-R1-08).
+        cmd.append("--disable_adapter_trimming")
+    elif paired:
+        cmd.append("--detect_adapter_for_pe")
     # None means "let fastp decide from the instrument signature" (RQ-12).
     if options.poly_g_trimming is True:
         cmd.append("--trim_poly_g")
