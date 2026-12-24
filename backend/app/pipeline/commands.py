@@ -71,6 +71,18 @@ def fastp_adapter_problem(options: RunOptions) -> str | None:
     return None
 
 
+def ignored_by_cutadapt(options: RunOptions) -> str | None:
+    """fastp-only settings that a Cutadapt run does not apply (REA-R1-22)."""
+    names = []
+    if options.poly_g_trimming:
+        names.append("poly-G trimming")
+    if options.poly_x_trimming:
+        names.append("poly-X trimming")
+    if not names:
+        return None
+    return f"Cutadapt runs do not apply {' or '.join(names)}: these are fastp settings. They were ignored."
+
+
 def fastp_command(sample: DetectedSample, root: Path, options: RunOptions, executable: list[str] | None = None) -> list[str]:
     raw = root / "raw"
     trimmed = root / "trimmed"

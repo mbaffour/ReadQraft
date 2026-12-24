@@ -311,6 +311,15 @@ def test_fastqc_runs_once_per_pass_and_progress_names_the_sample(project):
     assert progress == sorted(progress) and trimming[0].progress < trimming[-1].progress
 
 
+# REA-R1-22
+@needs_cutadapt
+def test_cutadapt_says_which_settings_it_ignored(project):
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    events, results = _run(project, trimming_engine="cutadapt", poly_x_trimming=True)
+    assert any(event.level == "warning" and "poly-X trimming" in event.message for event in events)
+    assert any("poly-X trimming" in warning for warning in results["warnings"])
+
+
 def test_no_state_of_the_old_run_survives_in_project_json(project):
     _single(project / "raw" / "A.fastq.gz", n=20)
     _run(project)

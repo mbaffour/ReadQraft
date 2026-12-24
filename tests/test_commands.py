@@ -13,6 +13,7 @@ from app.pipeline.commands import (
     fastp_adapter_problem,
     fastp_command,
     fastqc_command,
+    ignored_by_cutadapt,
     multiqc_command,
 )
 
@@ -198,10 +199,12 @@ def test_read_2_adapter_alone_is_refused():
         RunOptions(adapter_sequence_r2="ACGTACGT")
 
 
-# REA-R1-18
+# REA-R1-18 / REA-R1-22
 def test_settings_an_engine_cannot_use():
     assert "does not accept N" in fastp_adapter_problem(RunOptions(adapter_sequence="ACGTNN"))
     assert fastp_adapter_problem(RunOptions(adapter_sequence="acgtaa")) is None
+    assert "poly-G trimming or poly-X trimming" in ignored_by_cutadapt(RunOptions(poly_g_trimming=True, poly_x_trimming=True))
+    assert ignored_by_cutadapt(RunOptions(poly_g_trimming=False)) is None
 
 
 # REA-R1-07

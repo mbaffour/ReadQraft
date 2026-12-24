@@ -24,6 +24,7 @@ from app.pipeline.commands import (
     fastp_adapter_problem,
     fastp_command,
     fastqc_command,
+    ignored_by_cutadapt,
     multiqc_command,
 )
 from app.security import ensure_within_directory
@@ -252,6 +253,8 @@ async def _run_steps(run: Run) -> None:
             14,
             level="warning",
         )
+    if run.engine == "cutadapt" and ignored_by_cutadapt(options):
+        await run.emit("Detecting read pairing", str(ignored_by_cutadapt(options)), 14, level="warning")
 
     step = "Running raw FastQC"
     await run.emit(step, "Running raw FastQC [quality check before trimming]", 22)
