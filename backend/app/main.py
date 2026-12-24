@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 
 from app.config import APP_VERSION, api_token
 from app.routes.api import router
+from app.security import InvalidRequestError
+
 
 app = FastAPI(title="ReadQraft local API", version=APP_VERSION)
 
@@ -22,6 +24,11 @@ app.add_middleware(
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-ReadQraft-Token"],
 )
+
+@app.exception_handler(InvalidRequestError)
+async def invalid_request(_: Request, exc: InvalidRequestError) -> JSONResponse:
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
 
 # Routes that must stay reachable without the token: the launcher polls health
 # before it can pass the token to the window.

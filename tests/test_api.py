@@ -24,6 +24,19 @@ def test_health_endpoint():
     assert response.json()["app"] == "ReadQraft"
 
 
+# REA-R1-37
+@pytest.mark.parametrize(
+    "path", ["download", "results", "files", "reports/multiqc/x.html", "files/logs/x.json"]
+)
+def test_a_malformed_project_id_is_a_400(client, path):
+    assert client.get(f"/api/projects/-bad/{path}").status_code == 400
+    assert client.delete("/api/projects/-bad").status_code == 400
+
+
+def test_unknown_project_files_is_a_404(client):
+    assert client.get("/api/projects/rq_nothere/files").status_code == 404
+
+
 # REA-R1-37: every client gets every event once.
 def test_each_event_is_streamed_once_to_each_client(client):
     status = JobStatus(job_id="job_s", project_id="rq_s", status="complete", progress=100, current_step="Complete")

@@ -13,9 +13,13 @@ FASTQ_EXTENSIONS = (
 )
 
 
+class InvalidRequestError(ValueError):
+    """A project id, file name or path the API will not use. Answered with 400."""
+
+
 def validate_project_id(project_id: str) -> str:
     if not SAFE_ID_RE.match(project_id):
-        raise ValueError("Project ID contains unsupported characters.")
+        raise InvalidRequestError("Project ID contains unsupported characters.")
     return project_id
 
 
@@ -23,7 +27,7 @@ def sanitize_filename(filename: str) -> str:
     name = Path(filename).name.strip().replace(" ", "_")
     name = SAFE_NAME_RE.sub("_", name)
     if not name or name in {".", ".."}:
-        raise ValueError("Filename is empty after sanitization.")
+        raise InvalidRequestError("Filename is empty after sanitization.")
     return name
 
 
@@ -36,5 +40,5 @@ def ensure_within_directory(base: Path, candidate: Path) -> Path:
     base_resolved = base.resolve()
     candidate_resolved = candidate.resolve()
     if base_resolved != candidate_resolved and base_resolved not in candidate_resolved.parents:
-        raise ValueError("Path traversal blocked.")
+        raise InvalidRequestError("Path traversal blocked.")
     return candidate_resolved
