@@ -17,6 +17,10 @@ FASTP_FILTER_QUALITY = 15
 FASTP_FILTER_UNQUALIFIED_PERCENT = 40
 
 
+# fastp's default N filter (--n_base_limit), which is not passed but does apply.
+FASTP_N_BASE_LIMIT = 5
+
+
 def fastqc_command(input_file: Path, output_dir: Path, threads: int, executable: list[str] | None = None) -> list[str]:
     return [*(executable or ["fastqc"]), str(input_file), "-o", str(output_dir), "--threads", str(threads)]
 
@@ -43,9 +47,9 @@ def fastp_command(sample: DetectedSample, root: Path, options: RunOptions, execu
         str(raw / sample.r1_file),
         "-o",
         str(r1_output),
-        # Sliding-window 3' quality trimming - the same thing Cutadapt's -q does,
-        # so the "Phred quality threshold" control means one thing on every
-        # platform (RQ-2, RQ-3).
+        # Quality trimming, not filtering (RQ-2, RQ-3). It cuts from the first
+        # window whose mean is too low, so it removes more than cutadapt -q does
+        # when quality dips in the middle of a read (REA-R1-21).
         "--cut_right",
         "--cut_right_window_size",
         str(options.quality_trim_window),
@@ -132,62 +136,113 @@ def _flag_value(cmd: list[str], flag: str) -> str | None:
     return cmd[index + 1] if index + 1 < len(cmd) else None
 
 
+def _flag_values(cmd: list[str], flag: str) -> list[str]:
+    return [cmd[index + 1] for index, part in enumerate(cmd[:-1]) if part == flag]
+
+
+def command_engine(cmd: list[str]) -> str:
+    """fastp or cutadapt, from the argv: either `cutadapt ...` or `python -m cutadapt ...`."""
+    program = cmd[2] if len(cmd) > 2 and cmd[1] == "-m" else cmd[0]
+    # A developer stub is run as `python cutadapt.py`.
+    names = {Path(program).name.split(".")[0], Path(cmd[1]).name.split(".")[0] if len(cmd) > 1 else ""}
+    return "cutadapt" if "cutadapt" in names else "fastp"
+
+
+def _either(items: list[str]) -> str:
+    return " or ".join(items)
+
+
 def describe_trimming(cmd: list[str]) -> str:
     """Describe what a trimming command line actually does.
 
     The methods paragraph is rendered from this, i.e. from the argv that was
     executed, so it can never drift away from the run (RQ-2).
     """
-    engine = "cutadapt" if any(Path(part).name.split(".")[0] == "cutadapt" for part in cmd[:3]) else "fastp"
+    if command_engine(cmd) == "cutadapt":
+        return "; ".join(_describe_cutadapt(cmd))
+    return "; ".join(_describe_fastp(cmd))
+
+
+def _describe_fastp(cmd: list[str]) -> list[str]:
+    paired = "-I" in cmd
     parts: list[str] = []
-    if engine == "fastp":
-        if "--detect_adapter_for_pe" in cmd:
-            parts.append("adapters were detected automatically from overlapping read pairs (--detect_adapter_for_pe)")
-        adapter = _flag_value(cmd, "--adapter_sequence")
-        if adapter:
-            parts.append(f"the adapter sequence {adapter} was removed (--adapter_sequence)")
-        if "--adapter_sequence_r2" in cmd:
-            parts.append(f"the same sequence was removed from read 2 (--adapter_sequence_r2 {_flag_value(cmd, '--adapter_sequence_r2')})")
-        if "--cut_right" in cmd:
+    r1, r2 = _flag_value(cmd, "--adapter_sequence"), _flag_value(cmd, "--adapter_sequence_r2")
+    if "--disable_adapter_trimming" in cmd:
+        parts.append("adapter trimming was turned off (--disable_adapter_trimming)")
+    elif paired:
+        # Overlap trimming is always on for paired data; the flags only decide what
+        # happens to pairs that do not overlap (fastp README, "adapters").
+        parts.append("adapters were trimmed by fastp's overlap analysis of each read pair")
+        if r1:
             parts.append(
-                "3' ends were quality-trimmed with a sliding window "
-                f"(--cut_right --cut_right_window_size {_flag_value(cmd, '--cut_right_window_size')} "
-                f"--cut_right_mean_quality {_flag_value(cmd, '--cut_right_mean_quality')})"
+                f"where no overlap was found, the adapter {r1} was trimmed from read 1 (--adapter_sequence) "
+                f"and {r2 or r1} from read 2 (--adapter_sequence_r2)"
             )
-        if "--qualified_quality_phred" in cmd:
+        elif "--detect_adapter_for_pe" in cmd:
             parts.append(
-                "reads with more than "
-                f"{_flag_value(cmd, '--unqualified_percent_limit')}% of bases below Q"
-                f"{_flag_value(cmd, '--qualified_quality_phred')} were discarded "
-                "(--qualified_quality_phred / --unqualified_percent_limit)"
+                "adapter sequences were also detected automatically from the reads and trimmed (--detect_adapter_for_pe)"
             )
-        if "--trim_poly_g" in cmd:
-            parts.append("poly-G tail trimming was forced on (--trim_poly_g)")
-        elif "--disable_trim_poly_g" in cmd:
-            parts.append("poly-G tail trimming was disabled (--disable_trim_poly_g)")
-        else:
-            parts.append("poly-G tail trimming was left to fastp's automatic two-colour instrument detection")
-        if "--trim_poly_x" in cmd:
-            parts.append("poly-X tail trimming was enabled (--trim_poly_x)")
-        if "--phred64" in cmd:
-            parts.append("quality scores were read as phred+64 (--phred64)")
-        length = _flag_value(cmd, "--length_required")
-        if length:
-            parts.append(f"reads shorter than {length} bp after trimming were discarded (--length_required {length})")
+    elif r1:
+        parts.append(f"the adapter {r1} was trimmed (--adapter_sequence)")
     else:
-        adapter = _flag_value(cmd, "-a")
-        if adapter:
-            parts.append(f"the 3' adapter {adapter} was removed (-a)")
-        if "-A" in cmd:
-            parts.append(f"the 3' adapter {_flag_value(cmd, '-A')} was removed from read 2 (-A)")
-        if not adapter:
-            parts.append("no adapter removal was performed (no adapter sequence was supplied)")
-        quality = _flag_value(cmd, "-q")
-        if quality:
-            parts.append(f"3' ends were quality-trimmed at Q{quality} using cutadapt's running-sum algorithm (-q {quality})")
-        if "--quality-base" in cmd:
-            parts.append(f"quality scores were read as phred+{_flag_value(cmd, '--quality-base')} (--quality-base)")
-        minimum = _flag_value(cmd, "-m")
-        if minimum:
-            parts.append(f"read pairs with either mate shorter than {minimum} bp after trimming were discarded (-m {minimum})")
-    return "; ".join(parts)
+        parts.append("the adapter sequence was detected automatically from the reads by fastp and trimmed (fastp's default for single-end data)")
+    if "--cut_right" in cmd:
+        parts.append(
+            f"reads were scanned from the 5' end with a {_flag_value(cmd, '--cut_right_window_size')} bp sliding window and "
+            "cut from the first window with a mean quality below "
+            f"Q{_flag_value(cmd, '--cut_right_mean_quality')} to the 3' end "
+            f"(--cut_right --cut_right_window_size {_flag_value(cmd, '--cut_right_window_size')} "
+            f"--cut_right_mean_quality {_flag_value(cmd, '--cut_right_mean_quality')})"
+        )
+    subject = "read pairs in which either read had" if paired else "reads with"
+    if "--qualified_quality_phred" in cmd:
+        parts.append(
+            f"{subject} more than {_flag_value(cmd, '--unqualified_percent_limit')}% of bases below Q"
+            f"{_flag_value(cmd, '--qualified_quality_phred')} (--qualified_quality_phred / --unqualified_percent_limit) "
+            f"or more than {FASTP_N_BASE_LIMIT} N bases (fastp's default) were discarded"
+        )
+    if "--trim_poly_g" in cmd:
+        parts.append("poly-G tail trimming was forced on (--trim_poly_g)")
+    elif "--disable_trim_poly_g" in cmd:
+        parts.append("poly-G tail trimming was disabled (--disable_trim_poly_g)")
+    else:
+        parts.append("poly-G tail trimming was left to fastp's automatic two-colour instrument detection")
+    if "--trim_poly_x" in cmd:
+        parts.append("poly-X tail trimming was enabled (--trim_poly_x)")
+    if "--phred64" in cmd:
+        parts.append("quality scores were read as phred+64 and written as phred+33 (--phred64)")
+    length = _flag_value(cmd, "--length_required")
+    if length:
+        parts.append(
+            f"{'read pairs with either read' if paired else 'reads'} shorter than {length} bp after trimming "
+            f"were discarded (--length_required {length})"
+        )
+    return parts
+
+
+def _describe_cutadapt(cmd: list[str]) -> list[str]:
+    paired = "-p" in cmd
+    parts: list[str] = []
+    quality = _flag_value(cmd, "-q")
+    if quality:
+        parts.append(f"3' ends were quality-trimmed at Q{quality} using cutadapt's running-sum algorithm (-q {quality})")
+    r1, r2 = _flag_values(cmd, "-a"), _flag_values(cmd, "-A")
+    if r1:
+        best = ", whichever matched best," if len(r1) > 1 else ""
+        where = " from read 1" if paired else ""
+        parts.append(f"the 3' adapter {_either(r1)}{best} was removed{where} (-a)")
+    if r2:
+        best = ", whichever matched best," if len(r2) > 1 else ""
+        parts.append(f"the 3' adapter {_either(r2)}{best} was removed from read 2 (-A)")
+    if not r1 and not r2:
+        parts.append("no adapter removal was performed (no adapter sequence was supplied)")
+    base = _flag_value(cmd, "--quality-base")
+    if base:
+        parts.append(f"quality scores were read as phred+{base} and left in that encoding in the trimmed files (--quality-base {base})")
+    minimum = _flag_value(cmd, "-m")
+    if minimum:
+        parts.append(
+            f"{'read pairs with either read' if paired else 'reads'} shorter than {minimum} bp after trimming "
+            f"were discarded (-m {minimum})"
+        )
+    return parts

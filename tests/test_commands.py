@@ -134,3 +134,19 @@ def test_describe_trimming_reports_cutadapt_algorithm():
     assert "running-sum" in text
     assert "Q18" in text
     assert ILLUMINA_ADAPTER_R1 in text
+
+
+# REA-R1-07
+def test_single_end_is_never_described_as_pairs():
+    for command in (fastp_command, cutadapt_command):
+        assert "pair" not in describe_trimming(command(SINGLE, Path("/p"), RunOptions()))
+        assert "read pairs with either read shorter than 50 bp" in describe_trimming(command(PAIRED, Path("/p"), RunOptions()))
+    assert "detected automatically" in describe_trimming(fastp_command(SINGLE, Path("/p"), RunOptions()))
+    assert "overlap analysis" in describe_trimming(fastp_command(PAIRED, Path("/p"), RunOptions()))
+
+
+def test_engine_is_read_from_the_program_not_from_a_file_name():
+    sample = DetectedSample(sample_id="cutadapt", r1_file="cutadapt.fastq.gz", status=SampleStatus.single)
+    assert "sliding window" in describe_trimming(fastp_command(sample, Path("/p"), RunOptions()))
+    module = cutadapt_command(sample, Path("/p"), RunOptions(), ["/usr/bin/python3", "-m", "cutadapt"])
+    assert "running-sum" in describe_trimming(module)
