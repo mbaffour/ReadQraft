@@ -64,6 +64,12 @@ class JobManager:
     def is_cancelled(self, job_id: str) -> bool:
         return job_id in self.cancelled
 
+    def active_job(self, project_id: str) -> JobStatus | None:
+        for status in self.jobs.values():
+            if status.project_id == project_id and status.status not in TERMINAL_STATUSES:
+                return status
+        return None
+
     def register_process(self, job_id: str, proc: asyncio.subprocess.Process) -> None:
         self.processes[job_id] = proc
 

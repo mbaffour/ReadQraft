@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.models.schemas import JobEvent, JobStatus
 from app.pipeline.runner import job_manager
+from app.services.projects import create_project, project_root
 
 
 @pytest.fixture()
@@ -35,6 +36,21 @@ def test_a_malformed_project_id_is_a_400(client, path):
 
 def test_unknown_project_files_is_a_404(client):
     assert client.get("/api/projects/rq_nothere/files").status_code == 404
+
+
+# REA-R1-05: a run owns its project until it ends.
+def test_a_project_with_a_running_job_cannot_be_changed(client):
+    create_project("rq_busy")
+    job_manager.jobs["job_busy"] = JobStatus(job_id="job_busy", project_id="rq_busy", status="running", progress=10, current_step="x")
+    try:
+        files = [("files", ("a.fastq.gz", b"x", "application/gzip"))]
+        assert client.post("/api/projects/rq_busy/run", json={}).status_code == 409
+        assert client.post("/api/projects/rq_busy/files", files=files).status_code == 409
+        response = client.delete("/api/projects/rq_busy")
+        assert response.status_code == 409 and "still running" in response.json()["detail"]
+        assert project_root("rq_busy").exists()
+    finally:
+        job_manager.forget("job_busy")
 
 
 # REA-R1-37: every client gets every event once.

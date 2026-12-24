@@ -28,6 +28,12 @@ router = APIRouter(prefix="/api")
 EVENT_POLL_SECONDS = 0.1
 
 
+def _require_idle(project_id: str, action: str) -> None:
+    """A run owns its project's files until it ends."""
+    if job_manager.active_job(project_id):
+        raise HTTPException(status_code=409, detail=f"An analysis is still running. Wait for it or cancel it, then {action}.")
+
+
 @router.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
     return HealthResponse(version=APP_VERSION)
@@ -73,6 +79,7 @@ def list_files(project_id: str) -> UploadResponse:
 async def upload_files(project_id: str, files: list[UploadFile] = File(...)) -> UploadResponse:
     try:
         validate_project_id(project_id)
+        _require_idle(project_id, "add files")
         _, warnings = await save_uploads(project_id, files)
         return _project_reads(project_id, warnings)
     except ValueError as exc:
@@ -86,6 +93,7 @@ async def run_project(project_id: str, options: RunOptions) -> RunResponse:
         create_project(project_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _require_idle(project_id, "run again")
     job_id = f"job_{uuid.uuid4().hex[:12]}"
     job_manager.create_job(job_id, project_id, options)
     return RunResponse(job_id=job_id, project_id=project_id, status="queued")
@@ -178,5 +186,6 @@ def project_file(project_id: str, folder: str, filename: str) -> FileResponse:
 
 @router.delete("/projects/{project_id}")
 def cleanup(project_id: str) -> dict:
+    _require_idle(project_id, "remove the files")
     cleanup_project(project_id)
     return {"status": "deleted"}
