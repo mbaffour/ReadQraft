@@ -141,4 +141,6 @@ class ProjectResults(BaseModel):
     samples: list[dict[str, Any]]
     reports: list[dict[str, str]]
     downloads: dict[str, str]
+    trimmed_files: list[dict[str, Any]] = Field(default_factory=list)
+    project_path: str | None = None
     methods_text: str | None = None

@@ -175,13 +175,14 @@ def report_file(project_id: str, folder: str, filename: str) -> FileResponse:
 
 @router.get("/projects/{project_id}/files/{folder}/{filename}")
 def project_file(project_id: str, folder: str, filename: str) -> FileResponse:
-    if folder not in {"reproducibility", "logs"}:
+    if folder not in {"reproducibility", "logs", "trimmed"}:
         raise HTTPException(status_code=400, detail="Unsupported file folder.")
     root = project_root(project_id)
     path = ensure_within_directory(root, root / folder / Path(filename).name)
     if not path.exists():
         raise HTTPException(status_code=404, detail="File not found.")
-    return FileResponse(path)
+    # Sent as an attachment: a link that opens in place replaces the whole app.
+    return FileResponse(path, filename=path.name)
 
 
 @router.delete("/projects/{project_id}")

@@ -640,6 +640,10 @@ def _zip_reproducibility(root: Path) -> Path:
                 for path in folder.rglob("*"):
                     if path.is_file():
                         archive.write(path, path.relative_to(root))
+        # The FastQC reports, but not their .zip archives, which repeat them.
+        for folder_name in ["qc_raw", "qc_trimmed"]:
+            for path in sorted((root / folder_name).glob("*.html")):
+                archive.write(path, path.relative_to(root))
     return zip_path
 
 
@@ -652,12 +656,25 @@ def project_results(project_id: str) -> dict[str, Any]:
         for path in sorted((root / folder).glob("*.html")):
             reports.append({"name": path.name, "url": f"/api/projects/{project_id}/reports/{folder}/{path.name}"})
     methods_path = root / "reproducibility" / "methods.txt"
+    status = state.get("status", "unknown")
+    trimmed = []
+    if status == "complete":
+        for path in sorted((root / "trimmed").glob("*.fastq.gz")):
+            trimmed.append(
+                {
+                    "name": path.name,
+                    "size_bytes": path.stat().st_size,
+                    "url": f"/api/projects/{project_id}/files/trimmed/{path.name}",
+                }
+            )
     return {
         "project_id": project_id,
-        "status": state.get("status", "unknown"),
+        "status": status,
         "mock_mode": bool(results.get("mock_mode", state.get("mock_mode", False))),
         "samples": results.get("samples", []),
         "reports": reports,
+        "trimmed_files": trimmed,
+        "project_path": str(root),
         "downloads": {
             name: f"/api/projects/{project_id}/files/reproducibility/{filename}"
             for name, filename in [
