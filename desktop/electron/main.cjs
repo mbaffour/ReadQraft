@@ -1,11 +1,14 @@
-const { app, BrowserWindow, dialog } = require("electron");
-const { execFileSync, spawn } = require("child_process");
+const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const { execFileSync, spawn, spawnSync } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const net = require("net");
+const os = require("os");
 const path = require("path");
+const { classifyLink, isProjectId } = require("./links.cjs");
 
 let backendProcess = null;
+let backendPort = null;
 // Per-launch shared secret so other local processes cannot drive the API (RQ-24).
 const apiToken = crypto.randomBytes(24).toString("hex");
 
@@ -73,7 +76,7 @@ function startBackend(port) {
     backendProcess = spawn(executable, ["--host", "127.0.0.1", "--port", String(port)], { env, stdio: "pipe" });
   } else {
     const backendDir = path.resolve(__dirname, "../../backend");
-    backendProcess = spawn(process.env.PYTHON || "python3", ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", String(port)], {
+    backendProcess = spawn(process.env.PYTHON || "python3", ["-m", "app.serve", "--host", "127.0.0.1", "--port", String(port)], {
       cwd: backendDir,
       env,
       stdio: "pipe"
@@ -117,9 +120,59 @@ async function waitForBackend(port) {
   throw new Error("Backend did not become ready.");
 }
 
+// The same rule as data_root() in backend/app/config.py.
+function dataRoot() {
+  const configured = process.env.READQRAFT_DATA_DIR;
+  if (configured) return path.resolve(configured.replace(/^~(?=$|[\\/])/, os.homedir()));
+  return path.join(os.homedir(), ".readqraft", "projects");
+}
+
+ipcMain.handle("readqraft:show-project-folder", (_event, projectId) => {
+  if (!isProjectId(projectId)) return false;
+  const folder = path.join(dataRoot(), projectId, "trimmed");
+  if (!fs.existsSync(folder)) return false;
+  shell.showItemInFolder(folder);
+  return true;
+});
+
+// A report is somebody else's HTML: its own window, without the preload or the
+// arguments that carry the API token.
+function openReport(url, apiOrigin) {
+  const report = new BrowserWindow({
+    width: 1200,
+    height: 860,
+    title: "ReadQraft report",
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+  });
+  guardNavigation(report, apiOrigin);
+  report.loadURL(url);
+}
+
+// Links must never replace the app window: there is no Back button (REA-R1-13).
+function guardNavigation(win, apiOrigin) {
+  const follow = (url) => {
+    const kind = classifyLink(url, apiOrigin);
+    if (kind === "report") openReport(url, apiOrigin);
+    else if (kind === "download") win.webContents.downloadURL(url);
+    else if (kind === "external") shell.openExternal(url);
+  };
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    follow(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (event, url) => {
+    // Reloading the page itself is fine.
+    if (url.split("#")[0] === win.webContents.getURL().split("#")[0]) return;
+    event.preventDefault();
+    follow(url);
+  });
+}
+
 async function createWindow() {
-  const port = await findFreePort();
-  startBackend(port);
+  // Opening a second window (macOS Dock) uses the backend that is already running.
+  const port = backendPort || (await findFreePort());
+  if (!backendPort) startBackend(port);
+  backendPort = port;
   try {
     await waitForBackend(port);
   } catch (error) {
@@ -144,6 +197,8 @@ async function createWindow() {
     }
   });
 
+  guardNavigation(win, `http://127.0.0.1:${port}`);
+
   if (process.argv.includes("--dev")) {
     await win.loadURL(process.env.READQRAFT_FRONTEND_URL || "http://127.0.0.1:5173");
   } else {
@@ -153,11 +208,22 @@ async function createWindow() {
 
 app.whenReady().then(createWindow);
 
+app.on("activate", () => {
+  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+});
+
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
 app.on("before-quit", () => {
   app.isQuitting = true;
-  if (backendProcess) backendProcess.kill();
+  if (!backendProcess || backendProcess.exitCode !== null) return;
+  if (process.platform === "win32") {
+    // kill() ends only the backend on Windows and would leave a running tool behind.
+    spawnSync("taskkill", ["/PID", String(backendProcess.pid), "/T", "/F"], { stdio: "ignore" });
+  } else {
+    // The backend stops its tools when it is told to terminate.
+    backendProcess.kill();
+  }
 });
