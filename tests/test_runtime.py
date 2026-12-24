@@ -4,12 +4,13 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import threading
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.main import app, lifespan
 from app.models.schemas import JobStatus, RunOptions
 from app.pipeline.runner import (
     MAX_RETAINED_JOBS,
@@ -184,31 +185,91 @@ def test_quitting_stops_the_tool_and_everything_it_started(tmp_path, monkeypatch
     assert not _alive(pid)
 
 
-def test_a_cancelled_run_keeps_its_progress_and_its_record(tmp_path, monkeypatch):
-    """REA-R1-26 / REA-R1-32."""
+def _slow_project(tmp_path, monkeypatch, project_id):
+    """A project with one sample, and tools that never finish."""
     import gzip
-    import json
 
     from app.models.schemas import ToolStatus
-    from app.services.projects import create_project, read_project_state
+    from app.services.projects import create_project
 
     monkeypatch.setenv("READQRAFT_DATA_DIR", str(tmp_path / "projects"))
     monkeypatch.delenv("READQRAFT_ALLOW_MOCK_TOOLS", raising=False)
-    root = create_project("rq_cancel")
+    root = create_project(project_id)
     with gzip.open(root / "raw" / "A.fastq.gz", "wt") as handle:
         handle.write("@r1\nACGT\n+\nII#I\n")
     slow = [sys.executable, "-c", "import time; time.sleep(60)"]
     tools = {name: ToolStatus(name=name, available=True, version="1.0", invocation=slow) for name in ["fastqc", "fastp", "multiqc", "cutadapt"]}
     monkeypatch.setattr(runner_module, "tools_by_name", lambda: tools)
+    return root, tools
+
+
+async def _until_a_tool_runs(manager, job_id):
+    for _ in range(500):
+        if job_id in manager.processes:
+            break
+        await asyncio.sleep(0.02)
+    assert job_id in manager.processes, manager.jobs[job_id].events
+
+
+# REA-V1-04 / REA-R1-35
+def test_the_app_stops_a_running_job_when_it_quits(tmp_path, monkeypatch):
+    _slow_project(tmp_path, monkeypatch, "rq_quit")
+
+    async def main():
+        async with lifespan(app):
+            job_manager.create_job("job_quit", "rq_quit", RunOptions())
+            await _until_a_tool_runs(job_manager, "job_quit")
+            proc = job_manager.processes["job_quit"]
+        # Looked at here, because the end of the event loop would cancel the job as well.
+        return job_manager.jobs["job_quit"].status, proc.returncode
+
+    try:
+        status, returncode = asyncio.run(main())
+    finally:
+        job_manager.forget("job_quit")
+    assert status == "cancelled" and returncode is not None
+
+
+# REA-V1-04 / REA-R1-30
+def test_the_backend_answers_while_a_run_looks_up_the_tools(tmp_path, monkeypatch):
+    _, tools = _slow_project(tmp_path, monkeypatch, "rq_lookup")
+    looking, answered = threading.Event(), threading.Event()
+    waited = []
+
+    def lookup():
+        looking.set()
+        # Only the event loop can end this wait, and it cannot if the lookup is holding it.
+        waited.append(answered.wait(timeout=5))
+        return tools
+
+    monkeypatch.setattr(runner_module, "tools_by_name", lookup)
+
+    async def main():
+        manager = JobManager()
+        manager.create_job("job", "rq_lookup", RunOptions())
+        while not looking.is_set():
+            await asyncio.sleep(0.01)
+        answered.set()
+        await _until_a_tool_runs(manager, "job")
+        manager.cancel("job")
+        await manager.tasks["job"]
+
+    asyncio.run(main())
+    assert waited == [True]
+
+
+def test_a_cancelled_run_keeps_its_progress_and_its_record(tmp_path, monkeypatch):
+    """REA-R1-26 / REA-R1-32."""
+    import json
+
+    from app.services.projects import read_project_state
+
+    root, _ = _slow_project(tmp_path, monkeypatch, "rq_cancel")
 
     async def main():
         manager = JobManager()
         manager.create_job("job", "rq_cancel", RunOptions())
-        for _ in range(500):
-            if "job" in manager.processes:
-                break
-            await asyncio.sleep(0.02)
-        assert "job" in manager.processes, manager.jobs["job"].events
+        await _until_a_tool_runs(manager, "job")
         assert manager.active_job("rq_cancel") is not None
         manager.cancel("job")
         manager.cancel("job")  # a second click changes nothing
