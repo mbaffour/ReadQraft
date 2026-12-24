@@ -38,7 +38,6 @@ TERMINAL_STATUSES = {"complete", "failed", "cancelled"}
 class JobManager:
     def __init__(self) -> None:
         self.jobs: dict[str, JobStatus] = {}
-        self.queues: dict[str, asyncio.Queue[JobEvent]] = {}
         self.tasks: dict[str, asyncio.Task] = {}
         self.cancelled: set[str] = set()
         self.processes: dict[str, asyncio.subprocess.Process] = {}
@@ -47,7 +46,6 @@ class JobManager:
         self._evict_finished()
         status = JobStatus(job_id=job_id, project_id=project_id, status="queued", progress=0, current_step="Queued")
         self.jobs[job_id] = status
-        self.queues[job_id] = asyncio.Queue()
         self.tasks[job_id] = asyncio.create_task(run_pipeline(self, job_id, project_id, options))
         return status
 
@@ -59,7 +57,6 @@ class JobManager:
 
     def forget(self, job_id: str) -> None:
         self.jobs.pop(job_id, None)
-        self.queues.pop(job_id, None)
         self.tasks.pop(job_id, None)
         self.processes.pop(job_id, None)
         self.cancelled.discard(job_id)
@@ -79,7 +76,6 @@ class JobManager:
         status.progress = event.progress
         status.current_step = event.step
         status.events.append(event)
-        await self.queues[event.job_id].put(event)
 
     def cancel(self, job_id: str) -> None:
         """Stop the job *and* the tool it is running.

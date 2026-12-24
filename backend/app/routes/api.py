@@ -25,6 +25,8 @@ from app.services.tools import check_tools
 
 router = APIRouter(prefix="/api")
 
+EVENT_POLL_SECONDS = 0.1
+
 
 @router.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
@@ -99,22 +101,23 @@ async def job_events(job_id: str) -> StreamingResponse:
         raise HTTPException(status_code=404, detail="Job not found.")
 
     async def event_stream():
-        for event in job_manager.jobs[job_id].events:
-            yield f"data: {event.model_dump_json()}\n\n"
-            if event.status in TERMINAL_STATUSES:
-                # The job already finished: replay and close, rather than
-                # leaving a re-connecting client pinging forever (RQ-28).
-                return
-        queue = job_manager.queues.get(job_id)
-        if queue is None:
-            return
-        while True:
-            try:
-                event = await asyncio.wait_for(queue.get(), timeout=15)
+        # Every client reads the job's own list by position, so an event is sent
+        # once to each of them and a finished job is replayed and closed (RQ-28).
+        sent = 0
+        idle = 0.0
+        while job_id in job_manager.jobs:
+            events = job_manager.jobs[job_id].events
+            while sent < len(events):
+                event = events[sent]
+                sent += 1
+                idle = 0.0
                 yield f"data: {event.model_dump_json()}\n\n"
                 if event.status in TERMINAL_STATUSES:
-                    break
-            except asyncio.TimeoutError:
+                    return
+            await asyncio.sleep(EVENT_POLL_SECONDS)
+            idle += EVENT_POLL_SECONDS
+            if idle >= 15:
+                idle = 0.0
                 yield "event: ping\ndata: {}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

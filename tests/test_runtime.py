@@ -34,7 +34,6 @@ def test_cancel_terminates_the_running_tool(tmp_path):
         manager = JobManager()
         job_id = "job_cancel"
         manager.jobs[job_id] = JobStatus(job_id=job_id, project_id="rq_x", status="running", progress=0, current_step="Running")
-        manager.queues[job_id] = asyncio.Queue()
         task = asyncio.create_task(
             runner_module._run_or_mock(
                 manager,
@@ -72,7 +71,6 @@ def test_failed_command_reports_the_tool_output(tmp_path):
         manager = JobManager()
         job_id = "job_fail"
         manager.jobs[job_id] = JobStatus(job_id=job_id, project_id="rq_x", status="running", progress=0, current_step="Running")
-        manager.queues[job_id] = asyncio.Queue()
         await runner_module._run_or_mock(
             manager,
             job_id,
@@ -115,13 +113,11 @@ def test_job_manager_evicts_finished_jobs():
         for index in range(MAX_RETAINED_JOBS + 10):
             job_id = f"job_{index}"
             manager.jobs[job_id] = JobStatus(job_id=job_id, project_id="rq_x", status="complete", progress=100, current_step="Complete")
-            manager.queues[job_id] = asyncio.Queue()
             manager._evict_finished()
         return manager
 
     manager = asyncio.run(main())
     assert len(manager.jobs) <= MAX_RETAINED_JOBS
-    assert len(manager.queues) == len(manager.jobs)
 
 
 # RQ-28: reconnecting to a finished job replays and closes.

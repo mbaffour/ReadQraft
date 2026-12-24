@@ -34,7 +34,6 @@ def _run(project_id: str, options: RunOptions) -> list:
         manager = JobManager()
         job_id = "job_test"
         manager.jobs[job_id] = JobStatus(job_id=job_id, project_id=project_id, status="queued", progress=0, current_step="Queued")
-        manager.queues[job_id] = asyncio.Queue()
         await run_pipeline(manager, job_id, project_id, options)
         return manager.jobs[job_id].events
 

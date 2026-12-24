@@ -1,6 +1,20 @@
+import gzip
+import json
+
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.models.schemas import JobEvent, JobStatus
+from app.pipeline.runner import job_manager
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("READQRAFT_DATA_DIR", str(tmp_path / "projects"))
+    monkeypatch.delenv("READQRAFT_API_TOKEN", raising=False)
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 def test_health_endpoint():
@@ -8,3 +22,30 @@ def test_health_endpoint():
     response = client.get("/api/health")
     assert response.status_code == 200
     assert response.json()["app"] == "ReadQraft"
+
+
+# REA-R1-37: every client gets every event once.
+def test_each_event_is_streamed_once_to_each_client(client):
+    status = JobStatus(job_id="job_s", project_id="rq_s", status="complete", progress=100, current_step="Complete")
+    for index, state in enumerate(["running", "running", "complete"]):
+        status.events.append(JobEvent(job_id="job_s", status=state, step=str(index), message=str(index), progress=index))
+    job_manager.jobs["job_s"] = status
+    try:
+        for _ in range(2):
+            with client.stream("GET", "/api/jobs/job_s/events") as response:
+                lines = [line for line in response.iter_lines() if line.startswith("data:")]
+            assert [json.loads(line[5:])["step"] for line in lines] == ["0", "1", "2"]
+    finally:
+        job_manager.forget("job_s")
+
+
+def test_a_live_run_streams_each_event_once(client, monkeypatch):
+    monkeypatch.setenv("READQRAFT_ALLOW_MOCK_TOOLS", "1")
+    project_id = client.post("/api/projects").json()["project_id"]
+    data = gzip.compress(b"@r1\nACGT\n+\nII#I\n")
+    client.post(f"/api/projects/{project_id}/files", files=[("files", ("A.fastq.gz", data, "application/gzip"))])
+    job_id = client.post(f"/api/projects/{project_id}/run", json={}).json()["job_id"]
+    with client.stream("GET", f"/api/jobs/{job_id}/events") as response:
+        lines = [json.loads(line[5:]) for line in response.iter_lines() if line.startswith("data:")]
+    assert lines[-1]["status"] == "complete"
+    assert lines == client.get(f"/api/jobs/{job_id}").json()["events"]
