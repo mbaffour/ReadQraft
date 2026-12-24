@@ -142,27 +142,6 @@ def test_files_that_are_not_mates_are_not_trimmed_as_a_pair(project):
     assert "Not analysed: rep." in results["methods_text"]
 
 
-# REA-V1-02
-@needs_cutadapt
-@pytest.mark.parametrize("engine", ["fastp", "cutadapt"])
-@pytest.mark.parametrize("replicate_first", [True, False])
-def test_replicates_are_not_mixed_whichever_marker_comes_last(project, engine, replicate_first):
-    names = {(r, m): f"WT_R{r}_{m}" if replicate_first else f"WT_R{m}_{r}" for r in (1, 2) for m in (1, 2)}
-    for r in (1, 2):
-        files = [project / "raw" / f"{names[r, m]}.fastq.gz" for m in (1, 2)]
-        _pairs(*files, n=100 * r, seed=r, prefix=f"rep{r}-")
-    events, results = _run(project, trimming_engine=engine)
-    assert events[-1].status == "complete"
-    sample = "WT_R{}" if replicate_first else "WT_{}"
-    assert {name: (row["reads_before"], row["unit"]) for name, row in _rows(results).items()} == {
-        sample.format(r): (100 * r, "read pairs") for r in (1, 2)
-    }
-    for r in (1, 2):
-        for m in (1, 2):
-            reads = _reads(project / "trimmed" / f"{sample.format(r)}_R{m}.trimmed.fastq.gz")
-            assert reads and all(name.startswith(f"@rep{r}-") and f" {m}:N" in name for name, _, _ in reads)
-
-
 # REA-R1-05
 @needs_cutadapt
 def test_a_rerun_reports_only_the_engine_that_ran(project):
@@ -478,3 +457,31 @@ def test_a_failing_multiqc_does_not_hide_the_trimmed_reads(project, monkeypatch)
     assert not [report for report in results["reports"] if "multiqc" in report["name"]]
     assert "# returned exit code 1:" in (project / "reproducibility" / "commands.txt").read_text()
     assert "reproducibility_zip" in results["downloads"]
+
+
+# REA-V3-01: two single-end libraries with renumbered reads are not one pair.
+def _renumbered_single_end(root):
+    for number in (1, 2):
+        rng = random.Random(number)
+        with gzip.open(root / "raw" / f"WT_R1_{number}.fastq.gz", "wt") as out:
+            for index in range(1, 51):
+                out.write(f"@{index} 1:N:0:1\n{''.join(rng.choice('ACGT') for _ in range(120))}\n+\n{'I' * 120}\n")
+
+
+@needs_cutadapt
+@pytest.mark.parametrize("engine", ["fastp", "cutadapt"])
+def test_two_single_end_files_with_the_same_read_names_stay_two_samples(project, engine):
+    _renumbered_single_end(project)
+    events, results = _run(project, trimming_engine=engine, unpaired_as_single_end=True)
+    assert events[-1].status == "complete"
+    assert {name: (row["reads_before"], row["unit"]) for name, row in _rows(results).items()} == {
+        "WT_1": (50, "reads"),
+        "WT_2": (50, "reads"),
+    }
+
+
+def test_two_files_with_a_missing_mate_are_not_run_as_a_pair(project):
+    _renumbered_single_end(project)
+    events, results = _run(project)
+    assert events[-1].status == "failed"
+    assert not (project / "trimmed").exists() or not _names(project / "trimmed")

@@ -2,11 +2,10 @@
 
 ## 0.3.1 - unreleased
 
-- Numbers change: when a 1/2 or forward/reverse follows an R1/R2 in a file name (`WT_R1_1`, `WT_R1_2`, `WT_R2_1`, `WT_R2_2`), the read names decide which of the two is the mate. The four files above, two paired-end replicates, were paired across the replicates and both were left out; now `WT_R1` and `WT_R2` are analysed (in the test, 0 of 2 samples before, 100 and 200 read pairs now). `WT_R1_1` and `WT_R1_2` alone were two samples with a missing mate, or two single-end samples (`WT_1`, `WT_2`, counted in reads) when that was ticked; they are now one pair, `WT_R1`. Files where R1/R2 is the mate are paired as before.
-- If the read names fit both ways, R1/R2 is still taken as the mate, and the sample table and the run now say so.
 - If MultiQC fails, the run completes with a warning, and the trimmed reads and separate reports are listed. It ended as a failed run without results. MultiQC is not claimed or cited in the methods text when it made no report.
 - The methods text and the workflow summary no longer call Cutadapt at threshold 0 quality trimming. `-q 0` trims nothing.
 - The message about a quality threshold that fastp refuses says that Cutadapt is chosen in Advanced Mode.
+- Still open, for the owner: when a 1/2 or forward/reverse follows an R1/R2 (`WT_R1_1`, `WT_R1_2`, `WT_R2_1`, `WT_R2_2`), the R1/R2 is taken as the mate, as in 0.3.0. Two paired-end replicates named like this are left out by the read-name check; rename them so that the mate comes last (`rep1_R1`, `rep1_R2`). If all four files share their read names, they are paired by R1/R2 without a warning.
 
 ## 0.3.0 - unreleased
 
