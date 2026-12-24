@@ -174,7 +174,7 @@ def _assign_ids(groups: list[_Group]) -> list[tuple[str, list[str]]]:
         if sample_id != group.sample:
             notes.append(
                 f"More than one library is called {group.sample}. They are kept separate; "
-                f"{' and '.join(sorted(group.files.values()))} is reported as {sample_id}."
+                f"{sample_id} is {' and '.join(sorted(group.files.values()))}."
             )
         assigned.append((sample_id, notes))
     return assigned

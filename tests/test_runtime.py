@@ -204,8 +204,11 @@ def test_a_cancelled_run_keeps_its_progress_and_its_record(tmp_path, monkeypatch
     async def main():
         manager = JobManager()
         manager.create_job("job", "rq_cancel", RunOptions())
-        while "job" not in manager.processes:
+        for _ in range(500):
+            if "job" in manager.processes:
+                break
             await asyncio.sleep(0.02)
+        assert "job" in manager.processes, manager.jobs["job"].events
         assert manager.active_job("rq_cancel") is not None
         manager.cancel("job")
         manager.cancel("job")  # a second click changes nothing
