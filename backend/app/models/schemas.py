@@ -4,7 +4,7 @@ import re
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # Only unambiguous DNA bases (plus N, which fastp and cutadapt both treat as a
 # wildcard). Ambiguity codes such as R/Y/S/W are matched literally by fastp, so
@@ -75,6 +75,8 @@ class RunOptions(BaseModel):
     quality_trim_window: int = Field(default=4, ge=1, le=1000)
     minimum_read_length: int = Field(default=50, ge=1, le=10000)
     adapter_sequence: str | None = None
+    # Read 2 adapter for paired-end data. Blank: see commands.adapter_pair.
+    adapter_sequence_r2: str | None = None
     auto_detect_adapters: bool = True
     # None = let fastp decide from the instrument signature (recommended).
     poly_g_trimming: bool | None = None
@@ -86,7 +88,7 @@ class RunOptions(BaseModel):
     generate_checksums: bool = True
     checksum_read_files: bool = False
 
-    @field_validator("adapter_sequence")
+    @field_validator("adapter_sequence", "adapter_sequence_r2")
     @classmethod
     def _validate_adapter_sequence(cls, value: str | None) -> str | None:
         if value is None:
@@ -96,16 +98,17 @@ class RunOptions(BaseModel):
             return None
         if not _ADAPTER_PATTERN.match(value):
             raise ValueError(
-                "adapter_sequence must contain only A, C, G, T or N "
-                "(upper or lower case). fastp and cutadapt match adapters "
-                "literally, so IUPAC ambiguity codes would never match."
+                "must contain only A, C, G, T or N. Other IUPAC ambiguity codes would never match."
             )
         if not ADAPTER_MIN_LENGTH <= len(value) <= ADAPTER_MAX_LENGTH:
-            raise ValueError(
-                f"adapter_sequence must be between {ADAPTER_MIN_LENGTH} and "
-                f"{ADAPTER_MAX_LENGTH} bases long."
-            )
+            raise ValueError(f"must be between {ADAPTER_MIN_LENGTH} and {ADAPTER_MAX_LENGTH} bases long.")
         return value
+
+    @model_validator(mode="after")
+    def _r2_adapter_needs_r1(self) -> "RunOptions":
+        if self.adapter_sequence_r2 and not self.adapter_sequence:
+            raise ValueError("Give the read 1 adapter as well as the read 2 adapter.")
+        return self
 
 
 class RunResponse(BaseModel):

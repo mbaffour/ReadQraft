@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from app.models.schemas import DetectedSample, QualityEncoding, RunOptions, SampleStatus
 from app.pipeline.commands import (
+    NEXTERA_ADAPTER,
     ILLUMINA_ADAPTER_R1,
     ILLUMINA_ADAPTER_R2,
     cutadapt_command,
@@ -136,6 +137,10 @@ def test_describe_trimming_reports_cutadapt_algorithm():
     assert ILLUMINA_ADAPTER_R1 in text
 
 
+def _values(cmd, flag):
+    return [cmd[i + 1] for i, part in enumerate(cmd) if part == flag]
+
+
 # REA-R1-08: fastp trims adapters unless it is told not to.
 @pytest.mark.parametrize("sample", [PAIRED, SINGLE])
 def test_auto_detect_off_turns_fastp_adapter_trimming_off(sample):
@@ -146,6 +151,39 @@ def test_auto_detect_off_turns_fastp_adapter_trimming_off(sample):
     assert "--disable_adapter_trimming" not in fastp_command(sample, Path("/p"), RunOptions())
     typed = RunOptions(auto_detect_adapters=False, adapter_sequence="ACGTACGT")
     assert "--disable_adapter_trimming" not in fastp_command(sample, Path("/p"), typed)
+
+
+# REA-R1-09
+def test_cutadapt_default_removes_truseq_and_nextera():
+    cmd = cutadapt_command(PAIRED, Path("/p"), RunOptions())
+    assert _values(cmd, "-a") == [ILLUMINA_ADAPTER_R1, NEXTERA_ADAPTER]
+    assert _values(cmd, "-A") == [ILLUMINA_ADAPTER_R2, NEXTERA_ADAPTER]
+    text = describe_trimming(cmd)
+    assert text.count(NEXTERA_ADAPTER) == 2 and ILLUMINA_ADAPTER_R1 in text and ILLUMINA_ADAPTER_R2 in text
+
+
+# REA-R1-10
+@pytest.mark.parametrize(
+    "r1,r2,expected",
+    [
+        (ILLUMINA_ADAPTER_R1, None, ILLUMINA_ADAPTER_R2),
+        (ILLUMINA_ADAPTER_R1[:20], None, ILLUMINA_ADAPTER_R2),
+        (ILLUMINA_ADAPTER_R1 + "CAC", None, ILLUMINA_ADAPTER_R2),
+        (ILLUMINA_ADAPTER_R1[:13], None, ILLUMINA_ADAPTER_R1[:13]),  # shared by both mates
+        (NEXTERA_ADAPTER, None, NEXTERA_ADAPTER),
+        (ILLUMINA_ADAPTER_R1, "ACGTACGT", "ACGTACGT"),
+    ],
+)
+def test_read_2_adapter(r1, r2, expected):
+    options = RunOptions(adapter_sequence=r1, adapter_sequence_r2=r2)
+    assert _values(cutadapt_command(PAIRED, Path("/p"), options), "-A") == [expected]
+    assert _values(fastp_command(PAIRED, Path("/p"), options), "--adapter_sequence_r2") == [expected]
+    assert "-A" not in cutadapt_command(SINGLE, Path("/p"), options)
+
+
+def test_read_2_adapter_alone_is_refused():
+    with pytest.raises(ValidationError, match="read 1 adapter"):
+        RunOptions(adapter_sequence_r2="ACGTACGT")
 
 
 # REA-R1-07

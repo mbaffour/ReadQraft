@@ -126,6 +126,26 @@ def test_numbered_samples_are_all_analysed(project):
     assert len(results["trimmed_files"]) == 3
 
 
+# REA-R1-09 / REA-R1-10: known answers from the insert length of each read.
+@needs_cutadapt
+@pytest.mark.parametrize(
+    "adapters,options",
+    [
+        (TRUSEQ, {}),
+        (NEXTERA, {}),
+        (TRUSEQ, {"adapter_sequence": "AGATCGGAAGAGCACACGTCTGAACTCCAGTCA"}),
+        (TRUSEQ, {"adapter_sequence": "agatcggaagagc"}),
+        (NEXTERA, {"adapter_sequence": NEXTERA[0][:19]}),
+    ],
+)
+def test_no_adapter_is_left_in_either_mate(project, adapters, options):
+    _add_pair(project, "A", n=600, adapters=adapters)
+    _run(project, trimming_engine="cutadapt", **options)
+    for mate in ("R1", "R2"):
+        assert _adapter_left(project / "raw" / f"A_{mate}.fastq.gz") > 100  # the reads do contain adapter
+        assert _adapter_left(project / "trimmed" / f"A_{mate}.trimmed.fastq.gz") == 0
+
+
 # REA-R1-12
 def test_reports_and_trimmed_files_can_be_found(project):
     _add_pair(project, "A", n=20)

@@ -4,11 +4,15 @@ from pathlib import Path
 
 from app.models.schemas import DetectedSample, QualityEncoding, RunOptions, SampleStatus
 
-# Illumina TruSeq / Nextera-compatible universal adapter stems. Cutadapt cannot
-# auto-detect adapters, so these are what "auto-detect adapters" means on the
-# Cutadapt path (RQ-4).
+# The adapters removed by "auto-detect adapters" on the Cutadapt path. Cutadapt
+# cannot auto-detect, so the two common Illumina kits are given and it removes
+# whichever matches best (RQ-4, REA-R1-09). Source: Illumina Adapter Sequences.
 ILLUMINA_ADAPTER_R1 = "AGATCGGAAGAGCACACGTCTGAACTCCAGTCA"
 ILLUMINA_ADAPTER_R2 = "AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGT"
+# Nextera and Illumina DNA Prep: the same transposase sequence on both mates.
+NEXTERA_ADAPTER = "CTGTCTCTTATACACATCT"
+# The part that the TruSeq R1 and R2 adapters have in common.
+ILLUMINA_SHARED_STEM = "AGATCGGAAGAGC"
 
 # fastp's own documented defaults for the read-level quality *filter*. They are
 # passed explicitly so the recorded argv fully describes the run instead of
@@ -25,13 +29,27 @@ def fastqc_command(input_file: Path, output_dir: Path, threads: int, executable:
     return [*(executable or ["fastqc"]), str(input_file), "-o", str(output_dir), "--threads", str(threads)]
 
 
-def adapter_pair(options: RunOptions, engine: str) -> tuple[str | None, str | None]:
-    """The adapter sequences that will actually be passed to the engine."""
+def read2_adapter(options: RunOptions) -> str | None:
+    """The read 2 adapter that goes with a typed read 1 adapter (REA-R1-10)."""
+    if options.adapter_sequence_r2:
+        return options.adapter_sequence_r2
+    r1 = options.adapter_sequence
+    if r1 and len(r1) > len(ILLUMINA_SHARED_STEM) and (
+        ILLUMINA_ADAPTER_R1.startswith(r1) or r1.startswith(ILLUMINA_ADAPTER_R1)
+    ):
+        # The TruSeq read 1 adapter runs past the shared stem, so it cannot match
+        # read 2. Use its partner.
+        return ILLUMINA_ADAPTER_R2
+    return r1
+
+
+def adapters(options: RunOptions, engine: str) -> tuple[list[str], list[str]]:
+    """The read 1 and read 2 adapters that will actually be passed to the engine."""
     if options.adapter_sequence:
-        return options.adapter_sequence, options.adapter_sequence
+        return [options.adapter_sequence], [read2_adapter(options) or options.adapter_sequence]
     if engine == "cutadapt" and options.auto_detect_adapters:
-        return ILLUMINA_ADAPTER_R1, ILLUMINA_ADAPTER_R2
-    return None, None
+        return [ILLUMINA_ADAPTER_R1, NEXTERA_ADAPTER], [ILLUMINA_ADAPTER_R2, NEXTERA_ADAPTER]
+    return [], []
 
 
 def fastp_command(sample: DetectedSample, root: Path, options: RunOptions, executable: list[str] | None = None) -> list[str]:
@@ -70,13 +88,13 @@ def fastp_command(sample: DetectedSample, root: Path, options: RunOptions, execu
         "--thread",
         str(options.threads),
     ]
-    adapter_r1, adapter_r2 = adapter_pair(options, "fastp")
+    adapters_r1, adapters_r2 = adapters(options, "fastp")
     if paired:
         cmd.extend(["-I", str(raw / sample.r2_file), "-O", str(trimmed / f"{base}_R2.trimmed.fastq.gz")])
-    if adapter_r1:
-        cmd.extend(["--adapter_sequence", adapter_r1])
-        if paired and adapter_r2:
-            cmd.extend(["--adapter_sequence_r2", adapter_r2])
+    if adapters_r1:
+        cmd.extend(["--adapter_sequence", adapters_r1[0]])
+        if paired:
+            cmd.extend(["--adapter_sequence_r2", adapters_r2[0]])
     elif not options.auto_detect_adapters:
         # fastp trims adapters by default; without this flag "off" did nothing (REA-R1-08).
         cmd.append("--disable_adapter_trimming")
@@ -114,13 +132,13 @@ def cutadapt_command(sample: DetectedSample, root: Path, options: RunOptions, ex
     if options.quality_encoding == QualityEncoding.phred64:
         cmd.extend(["--quality-base", "64"])
     cmd.extend(["-o", str(r1_output)])
-    adapter_r1, adapter_r2 = adapter_pair(options, "cutadapt")
-    if adapter_r1:
-        cmd.extend(["-a", adapter_r1])
+    adapters_r1, adapters_r2 = adapters(options, "cutadapt")
+    for adapter in adapters_r1:
+        cmd.extend(["-a", adapter])
     if paired:
         cmd.extend(["-p", str(trimmed / f"{base}_R2.trimmed.fastq.gz")])
-        if adapter_r2:
-            cmd.extend(["-A", adapter_r2])
+        for adapter in adapters_r2:
+            cmd.extend(["-A", adapter])
         cmd.extend([str(raw / sample.r1_file), str(raw / sample.r2_file)])
     else:
         cmd.append(str(raw / sample.r1_file))
