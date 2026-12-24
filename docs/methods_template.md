@@ -22,4 +22,4 @@ encodings), each group is described separately with its sample names. Samples th
 
 If a flag was not passed, it does not appear in the paragraph, except where a tool's own default matters (fastp's N filter and adapter detection).
 
-A reference list for the tools that ran is appended automatically (FastQC, the trimming engine used, MultiQC, and ReadQraft itself). See `CITATION.cff` at the repository root for ReadQraft's own citation metadata.
+A reference list for the tools that ran is appended automatically (FastQC, the trimming engine used, MultiQC if it made a report, and ReadQraft itself). See `CITATION.cff` at the repository root for ReadQraft's own citation metadata.

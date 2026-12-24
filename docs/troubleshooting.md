@@ -32,7 +32,7 @@ Open View technical log. The page says what failed; the technical log adds the l
 
 ## Reports Not Opening
 
-Confirm the analysis completed and that report files exist in the project folder. MultiQC requires the `multiqc` command for real reports.
+Confirm the analysis completed and that report files exist in the project folder. MultiQC requires the `multiqc` command for real reports. If MultiQC fails, the run still completes: the trimmed reads and the separate reports are listed, and a warning says why there is no combined report.
 
 ## Large Files Are Slow
 

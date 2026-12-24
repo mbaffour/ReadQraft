@@ -167,7 +167,7 @@ def test_a_failed_rerun_leaves_nothing_of_the_old_run_to_mistake_for_the_new(pro
 
     def broken():
         tools = _tools()
-        tools["multiqc"].invocation = [sys.executable, "-c", "import sys; print('first\\nlast', file=sys.stderr); sys.exit(4)"]
+        tools["fastp"].invocation = [sys.executable, "-c", "import sys; print('first\\nlast', file=sys.stderr); sys.exit(4)"]
         return tools
 
     monkeypatch.setattr(runner_module, "tools_by_name", broken)
@@ -431,3 +431,29 @@ def test_multiqc_without_a_report_is_not_claimed(project, monkeypatch):
     assert events[-1].status == "complete"
     assert any("no combined report" in warning for warning in results["warnings"])
     assert "aggregated using MultiQC" not in results["methods_text"]
+    assert "MultiQC: summarize" not in results["methods_text"]
+
+
+# REA-V1-03
+def test_a_failing_multiqc_does_not_hide_the_trimmed_reads(project, monkeypatch):
+    def broken():
+        tools = _tools()
+        # Fails after it has started writing its report.
+        script = "import sys; open(sys.argv[3] + '/multiqc_report.html', 'w').write('half'); print('first\\nboom', file=sys.stderr); sys.exit(1)"
+        tools["multiqc"].invocation = [sys.executable, "-c", script]
+        return tools
+
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    monkeypatch.setattr(runner_module, "tools_by_name", broken)
+    events, results = _run(project)
+    assert events[-1].status == results["status"] == "complete"
+    assert [item["name"] for item in results["trimmed_files"]] == ["A.trimmed.fastq.gz"]
+    assert _rows(results)["A"]["reads_after"] == 18
+    # The failure is said, with the tool's own output, and nothing is claimed or left of its report.
+    warning = next(event for event in events if event.level == "warning")
+    assert "exit code 1" in warning.message and "boom" in warning.message and warning.detail == "first\nboom"
+    assert warning.message in results["warnings"]
+    assert "MultiQC" not in results["methods_text"]
+    assert not [report for report in results["reports"] if "multiqc" in report["name"]]
+    assert "# returned exit code 1:" in (project / "reproducibility" / "commands.txt").read_text()
+    assert "reproducibility_zip" in results["downloads"]

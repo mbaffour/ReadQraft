@@ -293,13 +293,19 @@ async def _run_steps(run: Run) -> None:
 
     step = "Running MultiQC"
     await run.emit(step, "Running MultiQC [combining reports]", 76)
-    await _execute(run, multiqc_command(root, _exe(run.tools, "multiqc")), None)
+    combined = root / "multiqc" / "multiqc_report.html"
+    try:
+        await _execute(run, multiqc_command(root, _exe(run.tools, "multiqc")), None, outputs=[combined])
+    except ToolError as exc:
+        # The reads are trimmed and checked; only the overview is missing (REA-V1-03).
+        run.no_multiqc_report = True
+        await run.emit(step, f"There is no combined report; the separate reports are listed in the results. {exc}", 78, level="warning", detail=exc.detail)
     if run.use_mock:
-        (root / "multiqc" / "multiqc_report.html").write_text(
+        combined.write_text(
             "<html><body><h1>" + MOCK_BANNER + "</h1><p>" + MOCK_EXPLANATION + "</p></body></html>",
             encoding="utf-8",
         )
-    elif not (root / "multiqc" / "multiqc_report.html").exists():
+    elif not run.no_multiqc_report and not combined.exists():
         # MultiQC exits normally when it recognises none of the reports.
         run.no_multiqc_report = True
         await run.emit(step, "MultiQC found no reports it could combine, so there is no combined report. The separate reports are listed in the results.", 78, level="warning")
@@ -775,8 +781,8 @@ TOOL_CITATIONS = {
 }
 
 
-def _citations(engine_used: str) -> str:
-    names = ["fastqc", engine_used if engine_used in TOOL_CITATIONS else "fastp", "multiqc"]
+def _citations(engine_used: str, multiqc: bool = True) -> str:
+    names = ["fastqc", engine_used if engine_used in TOOL_CITATIONS else "fastp", *(["multiqc"] if multiqc else [])]
     seen: list[str] = []
     for name in names:
         if name not in seen:
@@ -838,7 +844,7 @@ def _methods_text(run: Run, samples: list[DetectedSample]) -> str:
         f"Trimmed reads were reassessed using FastQC{exception}{combined}. "
         "Tool versions, the full command lines, logs, and file checksums were recorded for reproducibility "
         "and are included in the ReadQraft reproducibility package."
-        + _citations(run.engine)
+        + _citations(run.engine, multiqc=not run.no_multiqc_report)
     )
 
 
