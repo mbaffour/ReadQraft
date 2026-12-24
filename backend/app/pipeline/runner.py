@@ -6,9 +6,11 @@ import json
 import os
 import platform
 import re
+import shutil
 import signal
 import subprocess
 import zipfile
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,8 +27,15 @@ from app.pipeline.commands import (
     multiqc_command,
 )
 from app.security import ensure_within_directory
-from app.services.projects import create_project, project_root, read_project_state, write_project_state
-from app.services.fastq import inspect_project_reads
+from app.services.projects import (
+    clear_generated_outputs,
+    create_project,
+    project_root,
+    raw_fastq_names,
+    read_project_state,
+    write_project_state,
+)
+from app.services.fastq import FastqInspection, inspect_project_reads, library_encoding, mates_problem
 from app.services.samples import detect_samples
 from app.services.tools import missing_required_tools, tools_by_name
 from app.utils.checksums import sha256_file
@@ -124,185 +133,284 @@ class JobManager:
 job_manager = JobManager()
 
 
+class ToolError(RuntimeError):
+    """A tool that exited with an error, with the end of its output."""
+
+    def __init__(self, message: str, detail: str = "") -> None:
+        super().__init__(message)
+        self.detail = detail
+
+
+@dataclass
+class Run:
+    """The state of one pipeline run."""
+
+    manager: JobManager
+    job_id: str
+    project_id: str
+    root: Path
+    options: RunOptions
+    command_log: list[dict[str, Any]] = field(default_factory=list)
+    use_mock: bool = False
+    tools: dict[str, Any] = field(default_factory=dict)
+    engine: str = "fastp"
+    # Options per sample: the quality encoding can differ between libraries.
+    sample_options: dict[str, RunOptions] = field(default_factory=dict)
+    # Why a sample is not in the results, and anything else worth saying about one.
+    skipped: dict[str, str] = field(default_factory=dict)
+    failed: dict[str, str] = field(default_factory=dict)
+    notes: dict[str, list[str]] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    last_detail: str = ""
+    # True once the outputs of an earlier run have been removed.
+    cleared: bool = False
+
+    async def emit(self, step: str, message: str, progress: int, sample_id: str | None = None, level: str = "info", detail: str | None = None) -> None:
+        if level == "warning":
+            self.warnings.append(message)
+        await _emit(self.manager, self.job_id, "running", step, message, progress, sample_id, level, detail)
+
+    async def drop(self, sample: DetectedSample, reason: str, step: str, progress: int, failed: bool = False, detail: str = "") -> None:
+        """Leave one sample out, visibly, and carry on with the others (REA-R1-24)."""
+        (self.failed if failed else self.skipped)[sample.sample_id] = reason
+        self.last_detail = detail or self.last_detail
+        verb = "Failed" if failed else "Skipping"
+        await self.emit(step, f"{verb} {sample.sample_id}: {reason}", progress, sample.sample_id, "warning", detail or None)
+
+    def remaining(self, samples: list[DetectedSample]) -> list[DetectedSample]:
+        left = [s for s in samples if s.sample_id not in self.skipped and s.sample_id not in self.failed]
+        if not left:
+            reasons = " ".join(f"{name}: {reason}" for name, reason in {**self.skipped, **self.failed}.items())
+            raise ToolError(f"No analysable samples. {reasons}", self.last_detail)
+        return left
+
+
 async def run_pipeline(manager: JobManager, job_id: str, project_id: str, options: RunOptions) -> None:
     root = create_project(project_id)
-    command_log: list[dict[str, Any]] = []
+    run = Run(manager=manager, job_id=job_id, project_id=project_id, root=root, options=options)
     try:
-        await _emit(manager, job_id, "running", "Validating FASTQ files", "Validating FASTQ files [reading the first records of each file]", 5)
-        raw_files = sorted(p.name for p in (root / "raw").iterdir() if p.is_file())
-        if not raw_files:
-            raise RuntimeError("No FASTQ files were uploaded.")
-        samples = detect_samples(raw_files)
-        runnable = [sample for sample in samples if sample.status != SampleStatus.incomplete]
-        skipped = [sample for sample in samples if sample.status == SampleStatus.incomplete]
-        if not runnable:
-            raise RuntimeError(
-                "No analysable samples. "
-                + " ".join(f"{sample.sample_id}: {' '.join(sample.warnings)}" for sample in skipped)
-            )
-
-        inspections = await asyncio.to_thread(
-            inspect_project_reads, [root / "raw" / name for name in raw_files]
-        )
-        broken = [item for item in inspections if not item.ok]
-        if broken:
-            raise RuntimeError(" ".join(item.error for item in broken if item.error))
-        options, encoding_note = _resolve_quality_encoding(options, inspections)
-        if encoding_note:
-            await _emit(manager, job_id, "running", "Validating FASTQ files", encoding_note, 8, level="warning")
-
-        tools = tools_by_name()
-        trimming_engine = _select_trimming_engine(options.trimming_engine, tools)
-        # Mock mode is never inferred from a missing tool. It is only ever on when a
-        # developer explicitly sets READQRAFT_ALLOW_MOCK_TOOLS=1, and then it is on for
-        # the whole run so the output can be marked as fabricated from end to end.
-        use_mock = mock_tools_enabled()
-        if use_mock:
-            await _emit(
-                manager,
-                job_id,
-                "running",
-                "Validating FASTQ files",
-                f"{MOCK_BANNER}. {MOCK_EXPLANATION}",
-                6,
-                level="warning",
-            )
-        else:
-            missing = missing_required_tools(tools)
-            if missing:
-                raise RuntimeError(
-                    "Cannot run the analysis: required tool(s) not found: "
-                    + ", ".join(missing)
-                    + ". Install the missing tool(s) and run again. ReadQraft will not "
-                    "substitute placeholder output for a real analysis."
-                )
-            if trimming_engine == "fastp" and fastp_adapter_problem(options):
-                raise RuntimeError(str(fastp_adapter_problem(options)))
-        await _emit(manager, job_id, "running", "Detecting read pairing", f"Detected {len(samples)} sample(s).", 12)
-        for sample in skipped:
-            await _emit(
-                manager,
-                job_id,
-                "running",
-                "Detecting read pairing",
-                f"Skipping {sample.sample_id}: {' '.join(sample.warnings)}",
-                12,
-                sample_id=sample.sample_id,
-                level="warning",
-            )
-
-        await _emit(manager, job_id, "running", "Running raw FastQC", "Running raw FastQC [quality check before trimming]", 22)
-        for sample in runnable:
-            for filename in [sample.r1_file, sample.r2_file]:
-                if filename:
-                    await _run_or_mock(manager, job_id, fastqc_command(root / "raw" / filename, root / "qc_raw", options.threads, _exe(tools, "fastqc")), root, command_log, use_mock, sample.sample_id)
-
-        if not trimming_engine and not use_mock:  # pragma: no cover - guarded above
-            raise RuntimeError("No supported trimming engine found [ReadQraft requires fastp or Cutadapt].")
-        engine_label = trimming_engine or options.trimming_engine
-        if trimming_engine and options.trimming_engine.lower() != trimming_engine:
-            await _emit(
-                manager,
-                job_id,
-                "running",
-                f"Running {engine_label}",
-                f"{options.trimming_engine} is not available on this computer, so {engine_label} was used instead. "
-                "The methods text and the command log record the engine that actually ran.",
-                40,
-                level="warning",
-            )
-        await _emit(manager, job_id, "running", f"Running {engine_label}", f"Running {engine_label} [adapter and quality trimming]", 42)
-        for sample in runnable:
-            outputs = trimmed_paths(root, sample)
-            if engine_label == "cutadapt":
-                # MultiQC's cutadapt module parses the text report, so write it to
-                # a log file instead of leaving it in stdout only (RQ-14).
-                log_path = root / "reports" / f"{sample.sample_id}.cutadapt.log"
-                await _run_or_mock(
-                    manager,
-                    job_id,
-                    cutadapt_command(sample, root, options, _exe(tools, "cutadapt")),
-                    root,
-                    command_log,
-                    use_mock,
-                    sample.sample_id,
-                    outputs=outputs,
-                    stdout_path=log_path,
-                )
-                if not use_mock:
-                    _write_cutadapt_summary(root, sample, command_log)
-            else:
-                await _run_or_mock(
-                    manager,
-                    job_id,
-                    fastp_command(sample, root, options, _exe(tools, "fastp")),
-                    root,
-                    command_log,
-                    use_mock,
-                    sample.sample_id,
-                    outputs=outputs,
-                )
-            if use_mock:
-                _write_mock_trimmed_files(root, sample)
-
-        await _emit(manager, job_id, "running", "Running post-trim FastQC", "Running post-trim FastQC [quality check after trimming]", 62)
-        for fastq in sorted((root / "trimmed").glob("*.fastq.gz")):
-            await _run_or_mock(manager, job_id, fastqc_command(fastq, root / "qc_trimmed", options.threads, _exe(tools, "fastqc")), root, command_log, use_mock, fastq.stem)
-
-        await _emit(manager, job_id, "running", "Running MultiQC", "Running MultiQC [combining reports]", 76)
-        await _run_or_mock(manager, job_id, multiqc_command(root, _exe(tools, "multiqc")), root, command_log, use_mock, None)
-        if use_mock:
-            (root / "multiqc" / "multiqc_report.html").write_text(
-                "<html><body><h1>" + MOCK_BANNER + "</h1><p>" + MOCK_EXPLANATION + "</p></body></html>",
-                encoding="utf-8",
-            )
-
-        if not options.keep_intermediate_files and not use_mock:
-            removed = await asyncio.to_thread(_remove_intermediate_files, root)
-            await _emit(
-                manager,
-                job_id,
-                "running",
-                "Running MultiQC",
-                f"Removed {removed} intermediate FastQC archive(s); the HTML reports were kept.",
-                80,
-            )
-
-        await _emit(manager, job_id, "running", "Generating reproducibility package", "Saving logs, commands, versions, checksums, and methods text.", 88)
-        results = _build_results(root, samples, options, command_log, tools, use_mock, engine_label)
-        # Hashing and zipping a whole project can take minutes on real data; both
-        # used to run inside the event loop, freezing the UI and the SSE stream.
-        await asyncio.to_thread(_write_reproducibility, root, project_id, samples, options, command_log, tools, results, use_mock)
-        zip_path = await asyncio.to_thread(_zip_reproducibility, root)
-        state = read_project_state(project_id)
-        state.update({"status": "complete", "samples": [s.model_dump() for s in samples], "results": results, "reproducibility_zip": zip_path.name, "mock_mode": use_mock})
-        write_project_state(project_id, state)
-        await _emit(manager, job_id, "complete", "Complete", "Analysis complete.", 100)
+        await _run_steps(run)
     except asyncio.CancelledError:
-        await _emit(manager, job_id, "cancelled", "Cancelled", "Analysis was cancelled.", 100, level="warning")
+        _record_stopped_run(run, "cancelled", "The analysis was cancelled.")
+        # The bar stays where the run stopped: it did not reach 100 %.
+        await _emit(manager, job_id, "cancelled", "Cancelled", "Analysis was cancelled.", manager.jobs[job_id].progress, level="warning")
     except Exception as exc:
-        state = read_project_state(project_id)
-        state.update({"status": "failed", "error": str(exc)})
-        write_project_state(project_id, state)
-        await _emit(manager, job_id, "failed", "Failed", str(exc), 100, level="error")
+        _record_stopped_run(run, "failed", str(exc))
+        await _emit(manager, job_id, "failed", "Failed", str(exc), manager.jobs[job_id].progress, level="error", detail=getattr(exc, "detail", "") or None)
 
 
-async def _emit(manager: JobManager, job_id: str, status: str, step: str, message: str, progress: int, sample_id: str | None = None, level: str = "info") -> None:
-    await manager.emit(JobEvent(job_id=job_id, status=status, step=step, message=message, progress=progress, sample_id=sample_id, level=level))
+async def _run_steps(run: Run) -> None:
+    root, options = run.root, run.options
+    step = "Validating FASTQ files"
+    await run.emit(step, "Validating FASTQ files [reading the first records of each file]", 5)
+    raw_files = raw_fastq_names(root)
+    if not raw_files:
+        raise RuntimeError("No FASTQ files were uploaded.")
+    samples = detect_samples(raw_files)
 
+    run.use_mock = mock_tools_enabled()
+    # Mock mode is never inferred from a missing tool. It is only ever on when a
+    # developer explicitly sets READQRAFT_ALLOW_MOCK_TOOLS=1, and then it is on for
+    # the whole run so the output can be marked as fabricated from end to end.
+    if run.use_mock:
+        await run.emit(step, f"{MOCK_BANNER}. {MOCK_EXPLANATION}", 6, level="warning")
+    await _check_samples(run, samples, step)
+    runnable = run.remaining(samples)
 
-def _resolve_quality_encoding(options: RunOptions, inspections: list[Any]) -> tuple[RunOptions, str | None]:
-    """Turn quality_encoding="auto" into the encoding actually seen in the reads."""
-    if options.quality_encoding != QualityEncoding.auto:
-        return options, None
-    detected = {item.encoding for item in inspections}
-    if QualityEncoding.phred64 in detected:
-        note = (
-            "These reads look like phred+64 (pre-2011 Illumina). ReadQraft is passing the phred+64 flag "
-            "to the trimmer. If that is wrong, set the quality encoding explicitly in Advanced Mode."
+    # Probing starts several programs, one of them a JVM: never on the event loop.
+    run.tools = await asyncio.to_thread(tools_by_name)
+    engine = _select_trimming_engine(options.trimming_engine, run.tools)
+    if not run.use_mock:
+        missing = missing_required_tools(run.tools)
+        if missing:
+            raise RuntimeError(
+                "Cannot run the analysis: required tool(s) not found: "
+                + ", ".join(missing)
+                + ". Install the missing tool(s) and run again. ReadQraft will not "
+                "substitute placeholder output for a real analysis."
+            )
+        if engine == "fastp" and fastp_adapter_problem(options):
+            raise RuntimeError(str(fastp_adapter_problem(options)))
+    run.engine = engine or options.trimming_engine.lower()
+
+    # Nothing has been written yet, so a run refused above leaves the previous
+    # results alone. From here on they are replaced, never mixed (REA-R1-05).
+    await asyncio.to_thread(clear_generated_outputs, root)
+    run.cleared = True
+    state = read_project_state(run.project_id)
+    for key in ["results", "reproducibility_zip", "error", "samples"]:
+        state.pop(key, None)
+    state["status"] = "running"
+    write_project_state(run.project_id, state)
+
+    await run.emit("Detecting read pairing", f"Detected {len(samples)} sample(s), {len(runnable)} to analyse.", 12)
+    if engine and options.trimming_engine.lower() != engine:
+        await run.emit(
+            "Detecting read pairing",
+            f"{options.trimming_engine} is not available on this computer, so {engine} is used instead. "
+            "The methods text and the command log record the engine that actually ran.",
+            14,
+            level="warning",
         )
-        return options.model_copy(update={"quality_encoding": QualityEncoding.phred64}), note
-    return options.model_copy(update={"quality_encoding": QualityEncoding.phred33}), None
+
+    step = "Running raw FastQC"
+    await run.emit(step, "Running raw FastQC [quality check before trimming]", 22)
+    reads = [(sample, root / "raw" / name) for sample in runnable for name in (sample.r1_file, sample.r2_file) if name]
+    for sample, error in (await _fastqc_pass(run, reads, root / "qc_raw")).items():
+        await run.drop(next(s for s in runnable if s.sample_id == sample), str(error), step, 42, failed=True, detail=error.detail)
+    runnable = run.remaining(samples)
+
+    step = f"Running {run.engine}"
+    await run.emit(step, f"Running {run.engine} [adapter and quality trimming]", 42)
+    for sample in runnable:
+        try:
+            await _trim(run, sample, step, 42)
+        except ToolError as exc:
+            await run.drop(sample, str(exc), step, 42, failed=True, detail=exc.detail)
+    runnable = run.remaining(samples)
+
+    step = "Running post-trim FastQC"
+    await run.emit(step, "Running post-trim FastQC [quality check after trimming]", 62)
+    # Only the files this run wrote, never whatever is in trimmed/.
+    paths = mock_trimmed_paths if run.use_mock else trimmed_paths
+    trimmed = [(sample, path) for sample in runnable for path in paths(root, sample)]
+    for sample_id, error in (await _fastqc_pass(run, trimmed, root / "qc_trimmed")).items():
+        # The reads are trimmed; only their second quality check is missing.
+        note = f"Post-trim FastQC did not finish for {sample_id}: {error}"
+        run.notes.setdefault(sample_id, []).append("Post-trim FastQC did not finish.")
+        await run.emit(step, note, 76, sample_id, "warning", error.detail)
+
+    step = "Running MultiQC"
+    await run.emit(step, "Running MultiQC [combining reports]", 76)
+    await _execute(run, multiqc_command(root, _exe(run.tools, "multiqc")), None)
+    if run.use_mock:
+        (root / "multiqc" / "multiqc_report.html").write_text(
+            "<html><body><h1>" + MOCK_BANNER + "</h1><p>" + MOCK_EXPLANATION + "</p></body></html>",
+            encoding="utf-8",
+        )
+    if not options.keep_intermediate_files and not run.use_mock:
+        removed = await asyncio.to_thread(_remove_intermediate_files, root)
+        await run.emit(step, f"Removed {removed} intermediate FastQC archive(s); the HTML reports were kept.", 80)
+
+    await run.emit("Generating reproducibility package", "Saving logs, commands, versions, checksums, and methods text.", 88)
+    results = _build_results(run, samples)
+    # Hashing and zipping a whole project can take minutes on real data; both
+    # used to run inside the event loop, freezing the UI and the SSE stream.
+    await asyncio.to_thread(_write_reproducibility, run, samples, results)
+    zip_path = await asyncio.to_thread(_zip_reproducibility, root)
+    state = read_project_state(run.project_id)
+    state.update({"status": "complete", "samples": [s.model_dump() for s in samples], "results": results, "reproducibility_zip": zip_path.name, "mock_mode": run.use_mock})
+    write_project_state(run.project_id, state)
+    left_out = len(run.skipped) + len(run.failed)
+    message = "Analysis complete."
+    if left_out:
+        message = f"Analysis complete for {len(runnable)} of {len(samples)} samples. {left_out} left out; see the warnings."
+    await _emit(run.manager, run.job_id, "complete", "Complete", message, 100)
+
+
+async def _check_samples(run: Run, samples: list[DetectedSample], step: str) -> None:
+    """Validate every sample by itself and set aside the ones that cannot be run."""
+    for sample in samples:
+        if sample.status == SampleStatus.incomplete:
+            await run.drop(sample, " ".join(sample.warnings), step, 6)
+        elif sample.warnings:
+            run.notes.setdefault(sample.sample_id, []).extend(sample.warnings)
+            await run.emit(step, " ".join(sample.warnings), 6, sample.sample_id, "warning")
+
+    candidates = [sample for sample in samples if sample.sample_id not in run.skipped]
+    names = [name for sample in candidates for name in (sample.r1_file, sample.r2_file) if name]
+    inspected = await asyncio.to_thread(inspect_project_reads, [run.root / "raw" / name for name in names])
+    by_name: dict[str, FastqInspection] = {item.path.name: item for item in inspected}
+    for sample in candidates:
+        files = [by_name[name] for name in (sample.r1_file, sample.r2_file) if name]
+        reason = " ".join(item.error for item in files if item.error) or None
+        if not reason and len(files) == 2:
+            reason = mates_problem(*files)
+        encoding = run.options.quality_encoding
+        if not reason and encoding == QualityEncoding.auto:
+            encoding, reason = library_encoding(files)
+        if reason:
+            await run.drop(sample, reason, step, 8)
+            continue
+        run.sample_options[sample.sample_id] = run.options.model_copy(update={"quality_encoding": encoding})
+        if encoding == QualityEncoding.phred64 and run.options.quality_encoding == QualityEncoding.auto:
+            await run.emit(
+                step,
+                f"The reads of {sample.sample_id} look like phred+64 (pre-2011 Illumina), so the trimmer is told to "
+                "read them that way. If that is wrong, set the quality encoding in Advanced Mode.",
+                8,
+                sample.sample_id,
+                "warning",
+            )
+
+
+async def _fastqc_pass(run: Run, reads: list[tuple[DetectedSample, Path]], out_dir: Path) -> dict[str, ToolError]:
+    """FastQC on every file. Returns the error of every sample with a file it could not finish."""
+    errors: dict[str, ToolError] = {}
+    for sample, path in reads:
+        try:
+            await _execute(run, fastqc_command(path, out_dir, run.options.threads, _exe(run.tools, "fastqc")), sample.sample_id)
+        except ToolError as exc:
+            errors[sample.sample_id] = exc
+    return errors
+
+
+async def _trim(run: Run, sample: DetectedSample, step: str, progress: int) -> None:
+    root, options = run.root, run.sample_options[sample.sample_id]
+    outputs = trimmed_paths(root, sample)
+    if run.engine == "cutadapt":
+        # MultiQC's cutadapt module parses the text report, so write it to
+        # a log file instead of leaving it in stdout only (RQ-14).
+        log_path = root / "reports" / f"{sample.sample_id}.cutadapt.log"
+        command = cutadapt_command(sample, root, options, _exe(run.tools, "cutadapt"))
+        await _execute(run, command, sample.sample_id, outputs=outputs, stdout_path=log_path, step="trimming")
+        if not run.use_mock:
+            _write_cutadapt_summary(root, sample, run.command_log)
+    else:
+        command = fastp_command(sample, root, options, _exe(run.tools, "fastp"))
+        await _execute(run, command, sample.sample_id, outputs=outputs, step="trimming")
+        # fastp drops surplus reads of one mate with only a warning on stderr.
+        for line in run.command_log[-1].get("stderr", "").splitlines():
+            if line.strip().lower().startswith("warning"):
+                run.notes.setdefault(sample.sample_id, []).append(f"fastp: {line.strip()}")
+                await run.emit(step, f"{sample.sample_id}: fastp: {line.strip()}", progress, sample.sample_id, "warning")
+    if run.use_mock:
+        _write_mock_trimmed_files(root, sample)
+
+
+async def _execute(run: Run, cmd: list[str], sample_id: str | None, **kwargs: Any) -> None:
+    await _run_or_mock(run.manager, run.job_id, cmd, run.root, run.command_log, run.use_mock, sample_id, **kwargs)
+
+
+def _record_stopped_run(run: Run, status: str, error: str) -> None:
+    """Leave a truthful record of a run that failed or was cancelled (REA-R1-26)."""
+    try:
+        state = read_project_state(run.project_id)
+        if run.cleared:
+            _write_command_log(run)
+        elif "results" in state:
+            # Refused before anything was replaced: the earlier results still stand.
+            return
+        state.update({"status": status, "error": error})
+        write_project_state(run.project_id, state)
+    except OSError:  # pragma: no cover - a full disk must not hide the real error
+        pass
+
+
+async def _emit(
+    manager: JobManager,
+    job_id: str,
+    status: str,
+    step: str,
+    message: str,
+    progress: int,
+    sample_id: str | None = None,
+    level: str = "info",
+    detail: str | None = None,
+) -> None:
+    await manager.emit(
+        JobEvent(job_id=job_id, status=status, step=step, message=message, progress=progress, sample_id=sample_id, level=level, detail=detail)
+    )
 
 
 def _remove_intermediate_files(root: Path) -> int:
@@ -335,6 +443,7 @@ def _exe(tools: dict[str, Any], name: str) -> list[str] | None:
 
 
 TERMINATE_GRACE_SECONDS = 5
+DETAIL_LINES = 20
 
 
 async def _run_or_mock(
@@ -347,9 +456,12 @@ async def _run_or_mock(
     sample_id: str | None,
     outputs: list[Path] | None = None,
     stdout_path: Path | None = None,
+    step: str | None = None,
 ) -> None:
     started = datetime.now(timezone.utc).isoformat()
     entry: dict[str, Any] = {"command": cmd, "sample_id": sample_id, "started_at": started, "mock": use_mock}
+    if step:
+        entry["step"] = step
     if use_mock:
         entry.update({"return_code": 0, "stdout": "Development mock mode: command was not executed.", "stderr": "", "finished_at": datetime.now(timezone.utc).isoformat()})
         command_log.append(entry)
@@ -366,11 +478,18 @@ async def _run_or_mock(
         start_new_session=os.name == "posix",
     )
     manager.register_process(job_id, proc)
+    output = asyncio.ensure_future(proc.communicate())
     try:
-        stdout_bytes, stderr_bytes = await proc.communicate()
+        await asyncio.wait({output})
+        stdout_bytes, stderr_bytes = output.result()
     except asyncio.CancelledError:
         await _stop_process(proc)
         _remove_partial_outputs(outputs)
+        done, _ = await asyncio.wait({output}, timeout=1)
+        text = output.result()[1].decode("utf-8", errors="replace") if done else ""
+        output.cancel()
+        entry.update({"return_code": proc.returncode, "cancelled": True, "stdout": "", "stderr": text, "finished_at": datetime.now(timezone.utc).isoformat()})
+        command_log.append(entry)
         raise
     finally:
         manager.release_process(job_id)
@@ -383,11 +502,16 @@ async def _run_or_mock(
         stdout_path.write_text(stdout, encoding="utf-8")
     if proc.returncode != 0:
         _remove_partial_outputs(outputs)
-        detail = (stderr.strip() or stdout.strip() or "no output").splitlines()[-1]
-        raise RuntimeError(
-            f"{Path(cmd[0]).name} failed for {sample_id or 'project'} "
-            f"[returned exit code {proc.returncode}]: {detail}"
+        lines = (stderr.strip() or stdout.strip() or "no output").splitlines()
+        raise ToolError(
+            f"{_tool_name(cmd)} failed for {sample_id or 'project'} "
+            f"[returned exit code {proc.returncode}]: {lines[-1]}",
+            "\n".join(lines[-DETAIL_LINES:]),
         )
+
+
+def _tool_name(cmd: list[str]) -> str:
+    return cmd[2] if len(cmd) > 2 and cmd[1] == "-m" else Path(cmd[0]).name
 
 
 def _signal_process(proc: asyncio.subprocess.Process, force: bool = False) -> None:
@@ -488,29 +612,73 @@ def trimmed_paths(root: Path, sample: DetectedSample) -> list[Path]:
     return [root / "trimmed" / f"{sample.sample_id}.trimmed.fastq.gz"]
 
 
-def _build_results(root: Path, samples: list[DetectedSample], options: RunOptions, command_log: list[dict[str, Any]], tools: dict[str, Any], use_mock: bool, engine_used: str) -> dict[str, Any]:
-    sample_rows = []
+def _read_counts(run: Run, sample: DetectedSample) -> tuple[int | None, int | None]:
+    """The counts before and after trimming, only from the report of the engine that ran."""
+    root = run.root
+    if run.engine == "cutadapt":
+        path = root / "logs" / f"{sample.sample_id}.cutadapt_summary.json"
+    else:
+        path = root / "reports" / f"{sample.sample_id}.fastp.json"
+    if run.use_mock or not path.exists():
+        return None, None
+    summary = json.loads(path.read_text(encoding="utf-8")).get("summary", {})
+    before = summary.get("before_filtering", {}).get("total_reads")
+    after = summary.get("after_filtering", {}).get("total_reads")
+    return before, after
+
+
+def _output_encoding(run: Run, sample: DetectedSample) -> str:
+    """fastp --phred64 converts to phred+33; cutadapt keeps phred+64 (REA-R1-23)."""
+    if run.sample_options[sample.sample_id].quality_encoding == QualityEncoding.phred64 and run.engine == "cutadapt":
+        return "phred+64"
+    return "phred+33"
+
+
+def _build_results(run: Run, samples: list[DetectedSample]) -> dict[str, Any]:
+    rows = []
     for sample in samples:
-        fastp_json = root / "reports" / f"{sample.sample_id}.fastp.json"
-        cutadapt_json = root / "logs" / f"{sample.sample_id}.cutadapt_summary.json"
-        before = after = retention = None
-        summary_path = fastp_json if fastp_json.exists() else cutadapt_json
-        if summary_path.exists():
-            parsed = json.loads(summary_path.read_text(encoding="utf-8"))
-            before = parsed.get("summary", {}).get("before_filtering", {}).get("total_reads")
-            after = parsed.get("summary", {}).get("after_filtering", {}).get("total_reads")
-            retention = round((after / before) * 100, 2) if before else None
-        sample_rows.append({"sample_id": sample.sample_id, "status": sample.status, "reads_before": before, "reads_after": after, "retention_percent": retention})
-    methods = _methods_text(command_log, tools, engine_used, use_mock) if options.generate_methods_text else None
-    return {"samples": sample_rows, "methods_text": methods, "mock_mode": use_mock, "commands": command_log, "trimming_engine_used": engine_used}
+        row: dict[str, Any] = {
+            "sample_id": sample.sample_id,
+            "status": sample.status,
+            "outcome": "trimmed",
+            "reads_before": None,
+            "reads_after": None,
+            "retention_percent": None,
+            "output_encoding": None,
+            "note": " ".join(run.notes.get(sample.sample_id, [])) or None,
+        }
+        reason = run.skipped.get(sample.sample_id) or run.failed.get(sample.sample_id)
+        if reason:
+            row.update({"outcome": "failed" if sample.sample_id in run.failed else "skipped", "note": reason})
+        else:
+            before, after = _read_counts(run, sample)
+            retention = round((after / before) * 100, 2) if before and after is not None else None
+            row.update({"reads_before": before, "reads_after": after, "retention_percent": retention})
+            if run.use_mock:
+                row["outcome"] = "mock"
+            else:
+                row["output_encoding"] = _output_encoding(run, sample)
+            if after == 0:
+                row["note"] = " ".join(filter(None, [row["note"], "No reads passed the filters."]))
+        rows.append(row)
+    methods = _methods_text(run, samples) if run.options.generate_methods_text else None
+    return {
+        "samples": rows,
+        "methods_text": methods,
+        "mock_mode": run.use_mock,
+        "commands": run.command_log,
+        "trimming_engine_used": run.engine,
+        "warnings": run.warnings,
+    }
 
 
-def _trimming_command(command_log: list[dict[str, Any]], engine_used: str) -> list[str] | None:
+def _trimming_descriptions(command_log: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
+    """What was done, and to which samples, from the argv of every trimming command."""
+    grouped: dict[str, list[str]] = {}
     for entry in command_log:
-        cmd = entry.get("command") or []
-        if any(Path(part).name.split(".")[0] == engine_used for part in cmd[:3]):
-            return cmd
-    return None
+        if entry.get("step") == "trimming" and entry.get("return_code") == 0:
+            grouped.setdefault(describe_trimming(entry["command"]), []).append(str(entry["sample_id"]))
+    return list(grouped.items())
 
 
 # A methods paragraph that names four tools and cites none is not much use in a
@@ -549,95 +717,112 @@ def _citations(engine_used: str) -> str:
     return "\n\nReferences:\n" + "\n".join(f"- {line}" for line in lines)
 
 
-def _methods_text(command_log: list[dict[str, Any]], tools: dict[str, Any], engine_used: str, use_mock: bool = False) -> str:
-    if use_mock:
+def _version_number(text: str | None) -> str:
+    """'FastQC v0.12.1' and 'multiqc, version 1.35' -> 'version 0.12.1', 'version 1.35'."""
+    if not text:
+        return "version not recorded"
+    match = re.search(r"\d+(?:\.\d+)+\S*", text)
+    return f"version {match.group(0)}" if match else text
+
+
+def _methods_text(run: Run, samples: list[DetectedSample]) -> str:
+    if run.use_mock:
         return (
             f"{MOCK_BANNER}. {MOCK_EXPLANATION} "
             "No methods paragraph is generated for a mock run, because nothing was run."
         )
 
     def version(name: str) -> str:
-        value = tools.get(name)
-        return value.version if value and value.version else "version not recorded"
+        value = run.tools.get(name)
+        return _version_number(value.version if value else None)
 
-    cmd = _trimming_command(command_log, engine_used)
-    # The trimming sentence is rendered from the argv that was actually executed,
+    # The trimming sentences are rendered from the argv that was actually executed,
     # so the methods paragraph cannot describe a run that did not happen (RQ-2).
-    description = describe_trimming(cmd) if cmd else "no trimming command was recorded"
+    groups = _trimming_descriptions(run.command_log)
+    layouts = {sample.sample_id: sample.status.value for sample in samples}
+    if len(groups) == 1:
+        trimming = f"as follows: {groups[0][0]}. "
+    else:
+        # Paired-end and single-end samples, or phred+33 and phred+64 ones, are
+        # trimmed by different commands: describe each (REA-R1-07).
+        trimming = "as follows. " + "".join(
+            f"For the {layouts[names[0]]} sample{'s' if len(names) > 1 else ''} {', '.join(names)}: {description}. "
+            for description, names in groups
+        )
+    omitted = [name for name in [*run.skipped, *run.failed]]
+    not_analysed = f"Not analysed: {', '.join(omitted)}. " if omitted else ""
+    unchecked = [name for name, notes in run.notes.items() if any("Post-trim FastQC" in note for note in notes)]
+    exception = f" (not completed for {', '.join(unchecked)})" if unchecked else ""
     return (
         f"Raw FASTQ reads were assessed using FastQC ({version('fastqc')}). "
-        f"Adapter and quality trimming were performed using {engine_used} ({version(engine_used)}), "
-        f"as follows: {description}. "
-        f"Trimmed reads were reassessed using FastQC, and QC summaries were aggregated using MultiQC ({version('multiqc')}). "
+        f"Adapter and quality trimming were performed using {run.engine} ({version(run.engine)}), "
+        f"{trimming}"
+        f"{not_analysed}"
+        f"Trimmed reads were reassessed using FastQC{exception}, and QC summaries were aggregated using MultiQC ({version('multiqc')}). "
         "Tool versions, the full command lines, logs, and file checksums were recorded for reproducibility "
         "and are included in the ReadQraft reproducibility package."
-        + _citations(engine_used)
+        + _citations(run.engine)
     )
 
 
-def _write_reproducibility(root: Path, project_id: str, samples: list[DetectedSample], options: RunOptions, command_log: list[dict[str, Any]], tools: dict[str, Any], results: dict[str, Any], use_mock: bool) -> None:
+def _write_command_log(run: Run) -> None:
+    lines = [f"# {MOCK_BANNER}", f"# {MOCK_EXPLANATION}"] if run.use_mock else []
+    for entry in run.command_log:
+        if entry.get("cancelled"):
+            lines.append("# cancelled before it finished:")
+        elif entry.get("return_code") not in (0, None):
+            lines.append(f"# returned exit code {entry['return_code']}:")
+        lines.append(("# NOT EXECUTED: " if run.use_mock else "") + " ".join(entry["command"]))
+    (run.root / "reproducibility" / "commands.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (run.root / "logs" / "commands.json").write_text(json.dumps(run.command_log, indent=2), encoding="utf-8")
+
+
+def _write_reproducibility(run: Run, samples: list[DetectedSample], results: dict[str, Any]) -> None:
+    root, options = run.root, run.options
     repro = root / "reproducibility"
-    repro.mkdir(exist_ok=True)
-    if use_mock:
-        header = f"# {MOCK_BANNER}\n# {MOCK_EXPLANATION}\n"
-        prefix = "# NOT EXECUTED: "
-    else:
-        header = ""
-        prefix = ""
-    (repro / "commands.txt").write_text(
-        header + "\n".join(prefix + " ".join(entry["command"]) for entry in command_log) + "\n",
-        encoding="utf-8",
-    )
-    marker = repro / "MOCK-RUN-DO-NOT-CITE.txt"
-    if use_mock:
-        marker.write_text(f"{MOCK_BANNER}\n\n{MOCK_EXPLANATION}\n", encoding="utf-8")
-    elif marker.exists():
-        marker.unlink()
-    (repro / "tool_versions.txt").write_text("\n".join(f"{name}\t{tool.version or 'not available'}\t{tool.path or ''}" for name, tool in tools.items()) + "\n", encoding="utf-8")
+    _write_command_log(run)
+    if run.use_mock:
+        (repro / "MOCK-RUN-DO-NOT-CITE.txt").write_text(f"{MOCK_BANNER}\n\n{MOCK_EXPLANATION}\n", encoding="utf-8")
+    (repro / "tool_versions.txt").write_text("\n".join(f"{name}\t{tool.version or 'not available'}\t{tool.path or ''}" for name, tool in run.tools.items()) + "\n", encoding="utf-8")
     manifest = {
-        "project_id": project_id,
+        "project_id": run.project_id,
         "app": "ReadQraft",
         "app_version": APP_VERSION or __version__,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "platform": platform.platform(),
-        "mock_mode": use_mock,
+        "mock_mode": run.use_mock,
         "options": options.model_dump(),
         "samples": [sample.model_dump() for sample in samples],
         "results": results,
     }
     (repro / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    methods_path = repro / "methods.txt"
     if results.get("methods_text"):
-        methods_path.write_text(results["methods_text"] + "\n", encoding="utf-8")
-    elif methods_path.exists():
-        methods_path.unlink()
+        (repro / "methods.txt").write_text(results["methods_text"] + "\n", encoding="utf-8")
     session_lines = [
         f"OS/platform: {platform.platform()}",
         f"Python: {platform.python_version()}",
         f"ReadQraft: {APP_VERSION}",
-        f"Mock mode: {'YES - ' + MOCK_BANNER if use_mock else 'no'}",
+        f"Mock mode: {'YES - ' + MOCK_BANNER if run.use_mock else 'no'}",
     ]
     (repro / "session_info.txt").write_text("\n".join(session_lines) + "\n", encoding="utf-8")
-    (root / "logs" / "commands.json").write_text(json.dumps(command_log, indent=2), encoding="utf-8")
-
-    checksums_path = repro / "checksums.tsv"
     if options.generate_checksums:
-        # Read files are hashed only on request: hashing 60 GB of raw and trimmed
-        # FASTQ used to happen on every run, unconditionally (RQ-10, RQ-16).
-        folders = ["reports", "logs", "multiqc", "reproducibility"]
-        if options.checksum_read_files:
-            folders = ["raw", "trimmed", *folders]
-        checksum_lines = ["path\tsha256\tsize_bytes"]
-        for folder in folders:
-            for path in sorted((root / folder).rglob("*")):
-                if path.is_file() and path.name not in {"reproducibility.zip", "checksums.tsv"}:
-                    rel = path.relative_to(root)
-                    checksum_lines.append(f"{rel}\t{sha256_file(path)}\t{path.stat().st_size}")
-        if not options.checksum_read_files:
-            checksum_lines.append("# raw/ and trimmed/ were not hashed; tick 'checksum read files' to include them.")
-        checksums_path.write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
-    elif checksums_path.exists():
-        checksums_path.unlink()
+        _write_checksums(run)
+
+
+def _write_checksums(run: Run) -> None:
+    root = run.root
+    lines = ["path\tsha256\tsize_bytes"]
+    folders = ["reports", "logs", "multiqc", "reproducibility"]
+    if run.options.checksum_read_files:
+        # Reading 60 GB of FASTQ again is only done on request (RQ-10, RQ-16).
+        folders = ["raw", "trimmed", *folders]
+    for folder in folders:
+        for path in sorted((root / folder).rglob("*")):
+            if path.is_file() and path.name != "checksums.tsv":
+                lines.append(f"{path.relative_to(root).as_posix()}\t{sha256_file(path)}\t{path.stat().st_size}")
+    if not run.options.checksum_read_files:
+        lines.append("# raw/ and trimmed/ were not hashed; tick 'checksum read files' to include them.")
+    (root / "reproducibility" / "checksums.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _zip_reproducibility(root: Path) -> Path:
@@ -684,6 +869,8 @@ def project_results(project_id: str) -> dict[str, Any]:
         "reports": reports,
         "trimmed_files": trimmed,
         "project_path": str(root),
+        "warnings": results.get("warnings", []),
+        "error": state.get("error"),
         "downloads": {
             name: f"/api/projects/{project_id}/files/reproducibility/{filename}"
             for name, filename in [

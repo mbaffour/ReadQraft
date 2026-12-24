@@ -126,6 +126,107 @@ def test_numbered_samples_are_all_analysed(project):
     assert len(results["trimmed_files"]) == 3
 
 
+# REA-R1-04
+def test_files_that_are_not_mates_are_not_trimmed_as_a_pair(project):
+    _single(project / "raw" / "rep_1.fastq.gz", n=20, prefix="runA")
+    _single(project / "raw" / "rep_2.fastq.gz", n=20, prefix="runB")
+    _single(project / "raw" / "Good.fastq.gz", n=20)
+    events, results = _run(project)
+    assert events[-1].status == "complete" and "1 of 2 samples" in events[-1].message
+    rows = _rows(results)
+    assert rows["rep"]["outcome"] == "skipped" and "not mates of the same library" in rows["rep"]["note"]
+    assert rows["Good"]["outcome"] == "trimmed"
+    assert _names(project / "trimmed") == ["Good.trimmed.fastq.gz"]
+    assert "Not analysed: rep." in results["methods_text"]
+
+
+# REA-R1-05
+@needs_cutadapt
+def test_a_rerun_reports_only_the_engine_that_ran(project):
+    _add_pair(project, "A")
+    _single(project / "raw" / "B.fastq.gz", n=30)
+    _, first = _run(project, trimming_engine="fastp")
+    assert _rows(first)["A"]["reads_after"] == 360
+    (project / "raw" / "B.fastq.gz").unlink()
+
+    events, second = _run(project, trimming_engine="cutadapt")
+    assert events[-1].status == "complete"
+    written = len(_reads(project / "trimmed" / "A_R1.trimmed.fastq.gz"))
+    assert _rows(second)["A"]["reads_after"] == written != 180
+    assert not [report for report in second["reports"] if "fastp" in report["name"]]
+    assert _names(project / "trimmed") == ["A_R1.trimmed.fastq.gz", "A_R2.trimmed.fastq.gz"]
+    assert not [name for name in _names(project / "qc_trimmed") if name.startswith("B")]
+
+
+def test_a_failed_rerun_leaves_nothing_of_the_old_run_to_mistake_for_the_new(project, monkeypatch):
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    _run(project)
+    assert (project / "reproducibility.zip").exists()
+
+    def broken():
+        tools = _tools()
+        tools["multiqc"].invocation = [sys.executable, "-c", "import sys; print('first\\nlast', file=sys.stderr); sys.exit(4)"]
+        return tools
+
+    monkeypatch.setattr(runner_module, "tools_by_name", broken)
+    events, results = _run(project)
+    assert events[-1].status == "failed" and events[-1].progress < 100
+    assert results["status"] == "failed" and "exit code 4" in results["error"]
+    assert results["samples"] == [] and results["trimmed_files"] == []
+    assert not (project / "reproducibility.zip").exists()
+    # REA-R1-26: what ran, with return codes and output, is kept and offered.
+    assert events[-1].detail == "first\nlast"
+    log = json.loads((project / "logs" / "commands.json").read_text())
+    assert log[-1]["return_code"] == 4 and "last" in log[-1]["stderr"]
+    assert "command_log" in results["downloads"]
+    assert "# returned exit code 4:" in (project / "reproducibility" / "commands.txt").read_text()
+
+
+def test_a_run_refused_before_it_starts_keeps_the_earlier_results(project):
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    _run(project)
+    events, results = _run(project, adapter_sequence="ACGTNNN")  # REA-R1-18: fastp exits on N
+    assert events[-1].status == "failed" and "does not accept N" in events[-1].message
+    assert results["status"] == "complete" and results["trimmed_files"]
+
+
+# REA-R1-06
+@needs_cutadapt
+def test_quality_encoding_is_decided_per_sample(project):
+    _add_pair(project, "New", offset=33)
+    _add_pair(project, "Old", offset=64)
+    events, results = _run(project, trimming_engine="cutadapt")
+    rows = _rows(results)
+    # The same reads and qualities, only encoded differently: the same outcome.
+    assert rows["New"]["reads_after"] == rows["Old"]["reads_after"] > 150
+    assert (rows["New"]["output_encoding"], rows["Old"]["output_encoding"]) == ("phred+33", "phred+64")
+    notes = [event for event in events if "phred+64" in event.message]
+    assert [event.sample_id for event in notes] == ["Old"]
+    # REA-R1-23: the text says what encoding the trimmed files are in.
+    assert "left in that encoding" in results["methods_text"]
+
+
+def test_mates_with_different_encodings_are_set_aside(project):
+    raw = project / "raw"
+    _add_pair(project, "Mix", n=20)
+    _pairs(raw / "Mix_R1.fastq.gz", raw / "x.tmp", n=20, offset=64)
+    (raw / "x.tmp").unlink()
+    events, _ = _run(project)
+    assert events[-1].status == "failed" and "different quality encodings" in events[-1].message
+
+
+# REA-R1-07
+def test_methods_text_covers_every_layout(project):
+    _add_pair(project, "P1", n=20)
+    _add_pair(project, "P2", n=20)
+    _single(project / "raw" / "S1.fastq.gz", n=20)
+    text = _run(project)[1]["methods_text"]
+    assert "For the paired-end samples P1, P2: " in text
+    single = text.split("For the single-end sample S1: ")[1].split("Trimmed reads were")[0]
+    assert "pair" not in single and "detected automatically" in single
+    assert "FastQC (version 0.12.1)" in text and "MultiQC (version 1.35)" in text and "fastp (version 1.3.6)" in text
+
+
 # REA-R1-09 / REA-R1-10: known answers from the insert length of each read.
 @needs_cutadapt
 @pytest.mark.parametrize(
@@ -156,3 +257,38 @@ def test_reports_and_trimmed_files_can_be_found(project):
     with zipfile.ZipFile(project / "reproducibility.zip") as archive:
         names = archive.namelist()
     assert "qc_raw/A_R1_fastqc.html" in names and "qc_trimmed/A_R1.trimmed_fastqc.html" in names
+
+
+# REA-R1-24
+def test_one_empty_file_does_not_stop_the_others(project):
+    _single(project / "raw" / "Good.fastq.gz", n=20)
+    with gzip.open(project / "raw" / "NTC.fastq.gz", "wb"):
+        pass
+    events, results = _run(project)
+    assert events[-1].status == "complete"
+    rows = _rows(results)
+    assert rows["Good"]["reads_after"] == 18
+    assert rows["NTC"]["outcome"] == "skipped" and "contains no FASTQ records" in rows["NTC"]["note"]
+    assert any(event.level == "warning" and "NTC" in event.message for event in events)
+
+
+def test_a_file_damaged_past_the_first_records_fails_only_its_sample(project, monkeypatch):
+    _single(project / "raw" / "Good.fastq.gz", n=20)
+    bad = project / "raw" / "Bad.fastq.gz"
+    _single(bad, n=400)
+    bad.write_bytes(bad.read_bytes()[:-2000])
+    # As if the damage were past the 10,000 records that are read up front.
+    monkeypatch.setattr(runner_module, "inspect_project_reads", lambda paths: [inspect_fastq(p, record_limit=20) for p in paths])
+    events, results = _run(project)
+    assert events[-1].status == "complete"
+    rows = _rows(results)
+    assert rows["Good"]["outcome"] == "trimmed"
+    assert rows["Bad"]["outcome"] == "failed" and "exit code 1" in rows["Bad"]["note"]
+
+
+def test_no_state_of_the_old_run_survives_in_project_json(project):
+    _single(project / "raw" / "A.fastq.gz", n=20)
+    _run(project)
+    (project / "raw" / "A.fastq.gz").rename(project / "raw" / "B.fastq.gz")
+    _run(project)
+    assert [row["sample_id"] for row in read_project_state(project.name)["results"]["samples"]] == ["B"]

@@ -126,6 +126,8 @@ class JobEvent(BaseModel):
     progress: int = Field(ge=0, le=100)
     sample_id: str | None = None
     level: str = "info"
+    # Tool output behind a failure, shown in the technical log only.
+    detail: str | None = None
 
 
 class JobStatus(BaseModel):
@@ -148,4 +150,6 @@ class ProjectResults(BaseModel):
     downloads: dict[str, str]
     trimmed_files: list[dict[str, Any]] = Field(default_factory=list)
     project_path: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+    error: str | None = None
     methods_text: str | None = None

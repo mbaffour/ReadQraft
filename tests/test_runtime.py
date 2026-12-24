@@ -184,6 +184,42 @@ def test_quitting_stops_the_tool_and_everything_it_started(tmp_path, monkeypatch
     assert not _alive(pid)
 
 
+def test_a_cancelled_run_keeps_its_progress_and_its_record(tmp_path, monkeypatch):
+    """REA-R1-26 / REA-R1-32."""
+    import gzip
+    import json
+
+    from app.models.schemas import ToolStatus
+    from app.services.projects import create_project, read_project_state
+
+    monkeypatch.setenv("READQRAFT_DATA_DIR", str(tmp_path / "projects"))
+    monkeypatch.delenv("READQRAFT_ALLOW_MOCK_TOOLS", raising=False)
+    root = create_project("rq_cancel")
+    with gzip.open(root / "raw" / "A.fastq.gz", "wt") as handle:
+        handle.write("@r1\nACGT\n+\nII#I\n")
+    slow = [sys.executable, "-c", "import time; time.sleep(60)"]
+    tools = {name: ToolStatus(name=name, available=True, version="1.0", invocation=slow) for name in ["fastqc", "fastp", "multiqc", "cutadapt"]}
+    monkeypatch.setattr(runner_module, "tools_by_name", lambda: tools)
+
+    async def main():
+        manager = JobManager()
+        manager.create_job("job", "rq_cancel", RunOptions())
+        while "job" not in manager.processes:
+            await asyncio.sleep(0.02)
+        assert manager.active_job("rq_cancel") is not None
+        manager.cancel("job")
+        manager.cancel("job")  # a second click changes nothing
+        await manager.tasks["job"]
+        assert manager.active_job("rq_cancel") is None
+        return manager.jobs["job"].events
+
+    events = asyncio.run(main())
+    assert events[-1].status == "cancelled" and events[-1].progress == 22
+    assert read_project_state("rq_cancel")["status"] == "cancelled"
+    assert json.loads((root / "logs" / "commands.json").read_text())[0]["cancelled"] is True
+    assert "# cancelled before it finished:" in (root / "reproducibility" / "commands.txt").read_text()
+
+
 # REA-R1-38
 def test_the_token_is_not_logged(monkeypatch):
     from app import serve

@@ -30,6 +30,9 @@ PROJECT_DIRS = [
 ]
 
 
+GENERATED_DIRS = [folder for folder in PROJECT_DIRS if folder != "raw"]
+
+
 def new_project_id() -> str:
     return f"rq_{uuid.uuid4().hex[:12]}"
 
@@ -198,6 +201,25 @@ def project_files(project_id: str) -> list[UploadedFileInfo]:
     present = set(raw_fastq_names(project_root(project_id)))
     recorded = {item["filename"]: item for item in read_project_state(project_id).get("files", [])}
     return [UploadedFileInfo(**recorded[name]) for name in sorted(present) if name in recorded]
+
+
+def clear_generated_outputs(root: Path) -> None:
+    """Remove everything an earlier run wrote. The uploaded reads are kept.
+
+    Leftovers used to be reported as part of the new run: another engine's read
+    counts, reports of samples that are no longer there (REA-R1-05).
+    """
+    try:
+        for folder in GENERATED_DIRS:
+            path = ensure_within_directory(root, root / folder)
+            if path.exists():
+                shutil.rmtree(path)
+            path.mkdir()
+        (root / "reproducibility.zip").unlink(missing_ok=True)
+    except OSError as exc:
+        raise RuntimeError(
+            f"The files of the previous run could not be removed ({exc}). Close any report that is still open and run again."
+        ) from exc
 
 
 def write_project_state(project_id: str, state: dict) -> None:
