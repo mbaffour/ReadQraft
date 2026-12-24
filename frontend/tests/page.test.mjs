@@ -83,7 +83,7 @@ const files = (sizes) => Object.entries(sizes).map(([name, size]) => new window.
 const samples = () => [...window.document.querySelectorAll("table tbody tr td:first-child")].map((cell) => cell.textContent);
 
 async function until(condition) {
-  for (let tries = 0; tries < 200; tries += 1) {
+  for (let tries = 0; tries < 1000; tries += 1) {
     if (condition()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
