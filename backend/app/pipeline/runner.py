@@ -13,7 +13,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from app import __version__
 from app.config import APP_VERSION, mock_tools_enabled, tool_environment
@@ -256,17 +256,19 @@ async def _run_steps(run: Run) -> None:
     step = "Running raw FastQC"
     await run.emit(step, "Running raw FastQC [quality check before trimming]", 22)
     reads = [(sample, root / "raw" / name) for sample in runnable for name in (sample.r1_file, sample.r2_file) if name]
-    for sample, error in (await _fastqc_pass(run, reads, root / "qc_raw")).items():
+    for sample, error in (await _fastqc_pass(run, reads, root / "qc_raw", step, 22, 42)).items():
         await run.drop(next(s for s in runnable if s.sample_id == sample), str(error), step, 42, failed=True, detail=error.detail)
     runnable = run.remaining(samples)
 
     step = f"Running {run.engine}"
     await run.emit(step, f"Running {run.engine} [adapter and quality trimming]", 42)
-    for sample in runnable:
+    for index, sample in enumerate(runnable):
+        progress = 42 + 20 * index // len(runnable)
+        await run.emit(step, f"Trimming sample {index + 1} of {len(runnable)}: {sample.sample_id}", progress, sample.sample_id)
         try:
-            await _trim(run, sample, step, 42)
+            await _trim(run, sample, step, progress)
         except ToolError as exc:
-            await run.drop(sample, str(exc), step, 42, failed=True, detail=exc.detail)
+            await run.drop(sample, str(exc), step, progress, failed=True, detail=exc.detail)
     runnable = run.remaining(samples)
 
     step = "Running post-trim FastQC"
@@ -274,7 +276,7 @@ async def _run_steps(run: Run) -> None:
     # Only the files this run wrote, never whatever is in trimmed/.
     paths = mock_trimmed_paths if run.use_mock else trimmed_paths
     trimmed = [(sample, path) for sample in runnable for path in paths(root, sample)]
-    for sample_id, error in (await _fastqc_pass(run, trimmed, root / "qc_trimmed")).items():
+    for sample_id, error in (await _fastqc_pass(run, trimmed, root / "qc_trimmed", step, 62, 76)).items():
         # The reads are trimmed; only their second quality check is missing.
         note = f"Post-trim FastQC did not finish for {sample_id}: {error}"
         run.notes.setdefault(sample_id, []).append("Post-trim FastQC did not finish.")
@@ -344,15 +346,52 @@ async def _check_samples(run: Run, samples: list[DetectedSample], step: str) -> 
             )
 
 
-async def _fastqc_pass(run: Run, reads: list[tuple[DetectedSample, Path]], out_dir: Path) -> dict[str, ToolError]:
-    """FastQC on every file. Returns the error of every sample with a file it could not finish."""
+# Enough for any real project, short enough for the Windows command-line limit.
+FASTQC_BATCH = 64
+
+
+async def _fastqc_pass(run: Run, reads: list[tuple[DetectedSample, Path]], out_dir: Path, step: str, start: int, end: int) -> dict[str, ToolError]:
+    """FastQC over all files at once, several in parallel (REA-R1-29).
+
+    Returns the error of every sample with a file FastQC could not finish.
+    """
     errors: dict[str, ToolError] = {}
-    for sample, path in reads:
+    total = len(reads)
+    reported = 0
+
+    async def report() -> None:
+        nonlocal reported
+        done = len(list(out_dir.glob("*_fastqc.html")))
+        if done > reported:
+            reported = done
+            await run.emit(step, f"FastQC finished {done} of {total} files", start + (end - start) * min(done, total) // total)
+
+    def command(paths: list[Path]) -> list[str]:
+        return fastqc_command(paths, out_dir, run.options.threads, _exe(run.tools, "fastqc"))
+
+    for offset in range(0, total, FASTQC_BATCH):
+        batch = reads[offset : offset + FASTQC_BATCH]
         try:
-            await _execute(run, fastqc_command(path, out_dir, run.options.threads, _exe(run.tools, "fastqc")), sample.sample_id)
-        except ToolError as exc:
-            errors[sample.sample_id] = exc
+            await _execute(run, command([path for _, path in batch]), batch[0][0].sample_id if total == 1 else None, on_wait=report)
+        except ToolError as batch_error:
+            # One unreadable file fails the whole command. Find out which.
+            for sample, path in batch:
+                if (out_dir / fastqc_report_name(path)).exists():
+                    continue
+                if len(batch) == 1:
+                    errors[sample.sample_id] = batch_error
+                    continue
+                try:
+                    await _execute(run, command([path]), sample.sample_id)
+                except ToolError as exc:
+                    errors[sample.sample_id] = exc
     return errors
+
+
+def fastqc_report_name(path: Path) -> str:
+    """The name FastQC gives its report: the file name without .gz and .fastq/.fq."""
+    name = re.sub(r"\.gz$", "", path.name)
+    return re.sub(r"\.(fastq|fq)$", "", name) + "_fastqc.html"
 
 
 async def _trim(run: Run, sample: DetectedSample, step: str, progress: int) -> None:
@@ -443,6 +482,7 @@ def _exe(tools: dict[str, Any], name: str) -> list[str] | None:
 
 
 TERMINATE_GRACE_SECONDS = 5
+POLL_SECONDS = 1.0
 DETAIL_LINES = 20
 
 
@@ -456,6 +496,7 @@ async def _run_or_mock(
     sample_id: str | None,
     outputs: list[Path] | None = None,
     stdout_path: Path | None = None,
+    on_wait: Callable[[], Awaitable[None]] | None = None,
     step: str | None = None,
 ) -> None:
     started = datetime.now(timezone.utc).isoformat()
@@ -480,7 +521,12 @@ async def _run_or_mock(
     manager.register_process(job_id, proc)
     output = asyncio.ensure_future(proc.communicate())
     try:
-        await asyncio.wait({output})
+        while True:
+            finished, _ = await asyncio.wait({output}, timeout=POLL_SECONDS if on_wait else None)
+            if on_wait:
+                await on_wait()
+            if finished:
+                break
         stdout_bytes, stderr_bytes = output.result()
     except asyncio.CancelledError:
         await _stop_process(proc)

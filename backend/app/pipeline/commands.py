@@ -25,8 +25,17 @@ FASTP_FILTER_UNQUALIFIED_PERCENT = 40
 FASTP_N_BASE_LIMIT = 5
 
 
-def fastqc_command(input_file: Path, output_dir: Path, threads: int, executable: list[str] | None = None) -> list[str]:
-    return [*(executable or ["fastqc"]), str(input_file), "-o", str(output_dir), "--threads", str(threads)]
+def fastqc_command(input_files: Path | list[Path], output_dir: Path, threads: int, executable: list[str] | None = None) -> list[str]:
+    """One FastQC call for all files: --threads is the number of files it reads at once."""
+    files = input_files if isinstance(input_files, list) else [input_files]
+    return [
+        *(executable or ["fastqc"]),
+        *[str(path) for path in files],
+        "-o",
+        str(output_dir),
+        "--threads",
+        str(max(1, min(threads, len(files)))),
+    ]
 
 
 def read2_adapter(options: RunOptions) -> str | None:

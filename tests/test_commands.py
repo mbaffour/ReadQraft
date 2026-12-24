@@ -26,7 +26,8 @@ def _value(cmd, flag):
 
 def test_fastqc_command_uses_argument_array():
     cmd = fastqc_command(Path("input.fastq.gz"), Path("qc"), 4)
-    assert cmd == ["fastqc", "input.fastq.gz", "-o", "qc", "--threads", "4"]
+    # --threads is the number of files read at once, so one file needs one.
+    assert cmd == ["fastqc", "input.fastq.gz", "-o", "qc", "--threads", "1"]
 
 
 def test_fastp_paired_command():
@@ -141,6 +142,15 @@ def test_describe_trimming_reports_cutadapt_algorithm():
 
 def _values(cmd, flag):
     return [cmd[i + 1] for i, part in enumerate(cmd) if part == flag]
+
+
+# REA-R1-29
+def test_fastqc_reads_all_files_in_one_command():
+    files = [Path(f"{name}.fastq.gz") for name in "abc"]
+    cmd = fastqc_command(files, Path("qc"), 8)
+    assert cmd[1:4] == ["a.fastq.gz", "b.fastq.gz", "c.fastq.gz"]
+    assert _value(cmd, "--threads") == "3"
+    assert _value(fastqc_command(files, Path("qc"), 2), "--threads") == "2"
 
 
 # REA-R1-08: fastp trims adapters unless it is told not to.

@@ -298,6 +298,19 @@ def test_a_file_damaged_past_the_first_records_fails_only_its_sample(project, mo
     assert rows["Bad"]["outcome"] == "failed" and "exit code 1" in rows["Bad"]["note"]
 
 
+# REA-R1-29 / REA-R1-34
+def test_fastqc_runs_once_per_pass_and_progress_names_the_sample(project):
+    for name in "ABC":
+        _single(project / "raw" / f"{name}.fastq.gz", n=20)
+    events, _ = _run(project)
+    log = json.loads((project / "logs" / "commands.json").read_text())
+    assert len([entry for entry in log if "fastqc.py" in " ".join(entry["command"][:2])]) == 2
+    trimming = [event for event in events if event.message.startswith("Trimming sample")]
+    assert [event.message for event in trimming] == [f"Trimming sample {i} of 3: {n}" for i, n in enumerate("ABC", 1)]
+    progress = [event.progress for event in events]
+    assert progress == sorted(progress) and trimming[0].progress < trimming[-1].progress
+
+
 def test_no_state_of_the_old_run_survives_in_project_json(project):
     _single(project / "raw" / "A.fastq.gz", n=20)
     _run(project)
