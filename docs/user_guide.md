@@ -4,7 +4,7 @@
 
 Use the file picker or drag-and-drop FASTQ files [raw sequencing read files]. **Choose files** adds to the current analysis; **New analysis** starts a separate project and keeps the old one on disk.
 
-Paired-end files are recognised by `_R1/_R2`, `.R1/.R2`, `-R1/-R2`, `forward/reverse`, or `_1/_2` at the end of the name. The last R1/R2 in a name is the mate, so replicates may be called R1 and R2 as well. Every file appears once in the sample table. A number at the end of a name that is not a mate (`Phage_001`) stays part of the sample name, and lanes and chunks are not merged.
+Paired-end files are recognised by `_R1/_R2`, `.R1/.R2`, `-R1/-R2`, `forward/reverse`, or `_1/_2` at the end of the name. The last R1/R2 in a name is the mate, so replicates may be called R1 and R2 as well. If a 1/2 or forward/reverse follows an R1/R2 (`WT_R1_2`), the read names in the files decide which of the two is the mate. Every file appears once in the sample table. A number at the end of a name that is not a mate (`Phage_001`) stays part of the sample name, and lanes and chunks are not merged.
 
 A file whose mate is missing is skipped, unless you tick **Analyse files without a mate as single-end**.
 

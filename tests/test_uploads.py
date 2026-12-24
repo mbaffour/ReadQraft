@@ -137,3 +137,17 @@ def test_stored_hash_is_the_hash_of_the_file(client):
     info = client.post(f"/api/projects/{project_id}/files", files=_files(["a.fastq.gz"])).json()["files"][0]
     data = (project_root(project_id) / "raw" / "a.fastq.gz").read_bytes()
     assert info["sha256"] == hashlib.sha256(data).hexdigest() and info["size_bytes"] == len(data)
+
+
+# REA-V1-02: the sample table shows the pairs that the run will use.
+def test_the_sample_table_pairs_by_the_reads_when_the_names_leave_it_open(client):
+    files = []
+    for replicate in (1, 2):
+        data = "".join(f"@rep{replicate}:{i}\nACGT\n+\nII#I\n" for i in range(4)).encode()
+        files += [("files", (f"WT_R{replicate}_{mate}.fastq", data)) for mate in (1, 2)]
+    samples = client.post("/api/projects/rq_reps/files", files=files).json()["samples"]
+    assert [(s["sample_id"], s["r1_file"], s["r2_file"]) for s in samples] == [
+        ("WT_R1", "WT_R1_1.fastq", "WT_R1_2.fastq"),
+        ("WT_R2", "WT_R2_1.fastq", "WT_R2_2.fastq"),
+    ]
+    assert client.get("/api/projects/rq_reps/files").json()["samples"] == samples

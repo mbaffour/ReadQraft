@@ -142,6 +142,27 @@ def test_files_that_are_not_mates_are_not_trimmed_as_a_pair(project):
     assert "Not analysed: rep." in results["methods_text"]
 
 
+# REA-V1-02
+@needs_cutadapt
+@pytest.mark.parametrize("engine", ["fastp", "cutadapt"])
+@pytest.mark.parametrize("replicate_first", [True, False])
+def test_replicates_are_not_mixed_whichever_marker_comes_last(project, engine, replicate_first):
+    names = {(r, m): f"WT_R{r}_{m}" if replicate_first else f"WT_R{m}_{r}" for r in (1, 2) for m in (1, 2)}
+    for r in (1, 2):
+        files = [project / "raw" / f"{names[r, m]}.fastq.gz" for m in (1, 2)]
+        _pairs(*files, n=100 * r, seed=r, prefix=f"rep{r}-")
+    events, results = _run(project, trimming_engine=engine)
+    assert events[-1].status == "complete"
+    sample = "WT_R{}" if replicate_first else "WT_{}"
+    assert {name: (row["reads_before"], row["unit"]) for name, row in _rows(results).items()} == {
+        sample.format(r): (100 * r, "read pairs") for r in (1, 2)
+    }
+    for r in (1, 2):
+        for m in (1, 2):
+            reads = _reads(project / "trimmed" / f"{sample.format(r)}_R{m}.trimmed.fastq.gz")
+            assert reads and all(name.startswith(f"@rep{r}-") and f" {m}:N" in name for name, _, _ in reads)
+
+
 # REA-R1-05
 @needs_cutadapt
 def test_a_rerun_reports_only_the_engine_that_ran(project):

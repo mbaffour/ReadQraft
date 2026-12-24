@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.models.schemas import DetectedSample, SampleStatus
+from app.services.fastq import READ_NAME_LIMIT, FastqInspection, inspect_fastq, mates_problem, names_mismatch
 
 # A mate marker is one of, in this order of preference (REA-R1-03):
 #   1. an explicit R1/R2 token, taking the LAST one in the name, so that in
@@ -14,6 +15,8 @@ from app.models.schemas import DetectedSample, SampleStatus
 #      just before a chunk index when the matching 2/1 file is there as well.
 # A bare digit in the middle of a name - run-1_reads.fastq.gz - is NOT a mate
 # marker (RQ-9).
+# When 2 or 3 follows an R1/R2 (WT_R1_2.fastq.gz), the name alone does not say
+# which of the two is the mate, and the reads are asked (REA-V1-02).
 EXPLICIT_PATTERN = re.compile(r"(?<=[._-])[Rr](?P<mate>[12])(?=[._-]|$)")
 WORD_PATTERN = re.compile(r"forward|reverse", re.IGNORECASE)
 BARE_PATTERN = re.compile(r"(?<=[._-])(?P<mate>[12])(?=(?:[._-]\d{3})?$)")
@@ -53,13 +56,27 @@ def split_fastq_suffix(name: str) -> tuple[str, str]:
     return name, ""
 
 
-def split_mate(stem: str) -> tuple[str, str, str] | None:
-    """Split a stem into (before, marker, after) around its mate marker."""
+def _mate_readings(stem: str) -> list[tuple[str, str, str]]:
+    """Every way to split a stem into (before, marker, after), most preferred first."""
+    readings = []
     for pattern in (EXPLICIT_PATTERN, WORD_PATTERN, BARE_PATTERN):
         matches = [match for match in pattern.finditer(stem) if match.start() > 0]
         if matches:
             last = matches[-1]
-            return stem[: last.start()], last.group(0), stem[last.end() :]
+            readings.append((stem[: last.start()], last.group(0), stem[last.end() :]))
+    return readings
+
+
+def split_mate(stem: str) -> tuple[str, str, str] | None:
+    """Split a stem into (before, marker, after) around its mate marker."""
+    return next(iter(_mate_readings(stem)), None)
+
+
+def _later_marker(stem: str) -> tuple[str, str, str] | None:
+    """The 1/2 or forward/reverse that follows an R1/R2, as in WT_R1_2."""
+    readings = _mate_readings(stem)
+    if len(readings) > 1 and EXPLICIT_PATTERN.search(stem) and len(readings[1][0]) > len(readings[0][0]):
+        return readings[1]
     return None
 
 
@@ -81,9 +98,52 @@ def _clean(sample: str) -> str:
     return sample.strip("_.-")
 
 
-def _parse(filename: str, stems: set[str]) -> ParsedName:
+def _template(parts: tuple[str, str, str], suffix: str) -> str:
+    before, marker, after = parts
+    return f"{before}{_blank_mate(marker)}{after}{suffix}"
+
+
+def _ask_the_reads(filenames: list[str], raw_dir: Path) -> tuple[set[str], set[str]]:
+    """Files whose mate marker is the one after R1/R2, and files the reads cannot settle.
+
+    WT_R1_1, WT_R1_2, WT_R2_1 and WT_R2_2 are two replicates called R1 and R2, or
+    the mates R1 and R2 of two libraries. Mates have the same read names.
+    """
+    first: dict[tuple[str, str], str] = {}  # (template, mate) -> file, by the R1/R2
+    later: dict[tuple[str, str], str] = {}  # the same, by the marker after it
+    keys: dict[str, tuple[str, str]] = {}
+    for filename in filenames:
+        stem, suffix = split_fastq_suffix(Path(filename).name)
+        parts, other = split_mate(stem), _later_marker(stem)
+        if parts and other:
+            keys[filename] = (_template(parts, suffix), mate_of(parts[1]))
+            first[keys[filename]] = filename
+            later[(_template(other, suffix), mate_of(other[1]))] = filename
+
+    inspected: dict[str, FastqInspection] = {}
+
+    def reads(filename: str) -> FastqInspection:
+        if filename not in inspected:
+            inspected[filename] = inspect_fastq(raw_dir / filename, READ_NAME_LIMIT)
+        return inspected[filename]
+
+    use_later: set[str] = set()
+    unclear: set[str] = set()
+    for (template, mate), r1 in later.items():
+        r2 = later.get((template, "r2"))
+        if mate != "r1" or not r2 or not (reads(r1).ok and reads(r2).ok) or names_mismatch(reads(r1), reads(r2)):
+            continue
+        rivals = [(name, first.get((keys[name][0], "r2" if keys[name][1] == "r1" else "r1"))) for name in (r1, r2)]
+        if any(rival and reads(rival).ok and not mates_problem(reads(name), reads(rival)) for name, rival in rivals):
+            unclear |= {r1, r2}
+        else:
+            use_later |= {r1, r2}
+    return use_later, unclear
+
+
+def _parse(filename: str, stems: set[str], use_later: bool = False) -> ParsedName:
     stem, suffix = split_fastq_suffix(Path(filename).name)
-    parts = split_mate(stem)
+    parts = _later_marker(stem) if use_later else split_mate(stem)
     if parts:
         before, marker, after = parts
         chunk_match = CHUNK_PATTERN.fullmatch(after)
@@ -100,15 +160,15 @@ def _parse(filename: str, stems: set[str]) -> ParsedName:
                 sample=sample or _clean(stem) or stem,
                 mate=mate_of(marker),
                 chunk=chunk_match.group("chunk") if chunk_match else None,
-                template=f"{before}{_blank_mate(marker)}{after}{suffix}",
+                template=_template(parts, suffix),
             )
     return ParsedName(filename=filename, sample=_clean(stem) or stem, template=stem + suffix)
 
 
-def _group(filenames: list[str]) -> list[_Group]:
+def _group(filenames: list[str], use_later: set[str]) -> list[_Group]:
     """Put every file in exactly one group; never overwrite a slot."""
     stems = {split_fastq_suffix(Path(name).name)[0] for name in filenames}
-    parsed = [_parse(name, stems) for name in sorted(filenames)]
+    parsed = [_parse(name, stems, name in use_later) for name in sorted(filenames)]
 
     # Files of one library: same sample name, same chunk.
     families: dict[tuple[str, str | None, bool], list[ParsedName]] = {}
@@ -180,9 +240,13 @@ def _assign_ids(groups: list[_Group]) -> list[tuple[str, list[str]]]:
     return assigned
 
 
-def detect_samples(filenames: list[str]) -> list[DetectedSample]:
-    """Group file names into samples. Every input file is in exactly one sample."""
-    groups = _group(filenames)
+def detect_samples(filenames: list[str], raw_dir: Path | None = None) -> list[DetectedSample]:
+    """Group file names into samples. Every input file is in exactly one sample.
+
+    With raw_dir, names that can be read in two ways are settled by the reads.
+    """
+    use_later, unclear = _ask_the_reads(filenames, raw_dir) if raw_dir else (set(), set())
+    groups = _group(filenames, use_later)
     samples: list[DetectedSample] = []
     for group, (sample_id, warnings) in zip(groups, _assign_ids(groups)):
         r1, r2, single = (group.files.get(slot) for slot in ("r1", "r2", "single"))
@@ -190,6 +254,12 @@ def detect_samples(filenames: list[str]) -> list[DetectedSample]:
             status = SampleStatus.single
         elif r1 and r2:
             status = SampleStatus.paired
+            if r1 in unclear or r2 in unclear:
+                warnings.append(
+                    f"The names of {r1} and {r2} can be read in two ways, and their read names fit both. They are "
+                    "analysed as a pair. If they are different samples, rename the files so that R1 or R2 is the "
+                    "last part of the name and stands for the mate (for example rep1_R1, rep1_R2) and add them again."
+                )
         else:
             status = SampleStatus.incomplete
             missing, present = ("R2", "R1") if r1 else ("R1", "R2")

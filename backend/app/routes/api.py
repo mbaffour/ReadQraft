@@ -60,10 +60,11 @@ def create_new_project() -> dict:
 def _project_reads(project_id: str, warnings: list[str]) -> UploadResponse:
     # Samples are detected over the whole project, not the last batch, so adding
     # R1 and then R2 gives one pair (REA-R1-14).
+    root = project_root(project_id)
     return UploadResponse(
         project_id=project_id,
         files=project_files(project_id),
-        samples=detect_samples(raw_fastq_names(project_root(project_id))),
+        samples=detect_samples(raw_fastq_names(root), root / "raw"),
         warnings=warnings,
     )
 
@@ -81,7 +82,7 @@ async def upload_files(project_id: str, files: list[UploadFile] = File(...)) -> 
         validate_project_id(project_id)
         _require_idle(project_id, "add files")
         _, warnings = await save_uploads(project_id, files)
-        return _project_reads(project_id, warnings)
+        return await asyncio.to_thread(_project_reads, project_id, warnings)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

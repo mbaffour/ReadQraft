@@ -210,7 +210,7 @@ async def _run_steps(run: Run) -> None:
     raw_files = raw_fastq_names(root)
     if not raw_files:
         raise RuntimeError("No FASTQ files were uploaded.")
-    samples = detect_samples(raw_files)
+    samples = await asyncio.to_thread(detect_samples, raw_files, root / "raw")
     if options.unpaired_as_single_end:
         samples = [as_single_end(sample) for sample in samples]
 

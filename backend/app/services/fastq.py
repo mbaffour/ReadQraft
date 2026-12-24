@@ -151,19 +151,28 @@ def same_template(name1: str, name2: str) -> bool:
     return bool(short1) and short1 == short2 and short1 != name1 and short2 != name2
 
 
+def names_mismatch(r1: FastqInspection, r2: FastqInspection) -> tuple[int, str, str] | None:
+    """The first record whose name differs between two files: (number, name in r1, name in r2)."""
+    for index, (name1, name2) in enumerate(zip(r1.read_names, r2.read_names), start=1):
+        if not same_template(name1, name2):
+            return index, name1, name2
+    return None
+
+
 def mates_problem(r1: FastqInspection, r2: FastqInspection) -> str | None:
     """Why two files cannot be the two mates of one library, or None (REA-R1-04).
 
     fastp pairs reads by position and never compares names, so files that are not
     mates would be trimmed as if they were.
     """
-    for index, (name1, name2) in enumerate(zip(r1.read_names, r2.read_names), start=1):
-        if not same_template(name1, name2):
-            return (
-                f"{r1.path.name} and {r2.path.name} are not mates of the same library: read {index} is called "
-                f"{name1} in one and {name2} in the other. If they are separate single-end libraries, rename them "
-                "so that they do not end in _1/_2 or _R1/_R2 (for example rep1, rep2) and add them again."
-            )
+    mismatch = names_mismatch(r1, r2)
+    if mismatch:
+        index, name1, name2 = mismatch
+        return (
+            f"{r1.path.name} and {r2.path.name} are not mates of the same library: read {index} is called "
+            f"{name1} in one and {name2} in the other. If they are separate single-end libraries, rename them "
+            "so that they do not end in _1/_2 or _R1/_R2 (for example rep1, rep2) and add them again."
+        )
     if (r1.complete or r2.complete) and r1.records_checked != r2.records_checked:
         shorter, longer = sorted([r1, r2], key=lambda item: item.records_checked)
         return (

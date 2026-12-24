@@ -16,7 +16,7 @@ FastQC was not found [the app could not locate the quality-check tool]. The Tool
 
 Use common R1/R2 naming patterns such as `Sample_R1.fastq.gz` and `Sample_R2.fastq.gz`. If an R2 file is missing [paired-end reads require both forward and reverse files], ReadQraft skips that sample with a warning and analyses the rest. Add the matching file, or tick "Analyse files without a mate as single-end" if it is a single-end library (bcl2fastq names those `*_R1_001.fastq.gz` too).
 
-The last R1/R2 in a name is the mate, so `WT_R1_R2.fastq.gz` is mate 2 of `WT_R1`. Lanes and `_001`/`_002` chunks are not merged; each is its own sample.
+The last R1/R2 in a name is the mate, so `WT_R1_R2.fastq.gz` is mate 2 of `WT_R1`. `WT_R1_2.fastq.gz` can mean replicate 1, mate 2 or mate 1, number 2; ReadQraft pairs the files whose read names match. If the read names fit both, it uses R1/R2 as the mate and says so under the sample. Lanes and `_001`/`_002` chunks are not merged; each is its own sample.
 
 ## Two Files "Are Not Mates Of The Same Library"
 
