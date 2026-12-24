@@ -146,7 +146,7 @@ def test_a_rerun_reports_only_the_engine_that_ran(project):
     _add_pair(project, "A")
     _single(project / "raw" / "B.fastq.gz", n=30)
     _, first = _run(project, trimming_engine="fastp")
-    assert _rows(first)["A"]["reads_after"] == 360
+    assert _rows(first)["A"]["reads_after"] == 180
     (project / "raw" / "B.fastq.gz").unlink()
 
     events, second = _run(project, trimming_engine="cutadapt")
@@ -245,6 +245,18 @@ def test_no_adapter_is_left_in_either_mate(project, adapters, options):
     for mate in ("R1", "R2"):
         assert _adapter_left(project / "raw" / f"A_{mate}.fastq.gz") > 100  # the reads do contain adapter
         assert _adapter_left(project / "trimmed" / f"A_{mate}.trimmed.fastq.gz") == 0
+
+
+# REA-R1-11
+@needs_cutadapt
+def test_both_engines_count_in_the_same_unit(project):
+    _add_pair(project, "P", n=50)
+    _single(project / "raw" / "S.fastq.gz", n=40)
+    for engine in ("fastp", "cutadapt"):
+        rows = _rows(_run(project, trimming_engine=engine)[1])
+        assert (rows["P"]["reads_before"], rows["P"]["unit"]) == (50, "read pairs")
+        assert (rows["S"]["reads_before"], rows["S"]["unit"]) == (40, "reads")
+        assert rows["P"]["reads_after"] == len(_reads(project / "trimmed" / "P_R1.trimmed.fastq.gz"))
 
 
 # REA-R1-12

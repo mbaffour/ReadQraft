@@ -613,7 +613,11 @@ def trimmed_paths(root: Path, sample: DetectedSample) -> list[Path]:
 
 
 def _read_counts(run: Run, sample: DetectedSample) -> tuple[int | None, int | None]:
-    """The counts before and after trimming, only from the report of the engine that ran."""
+    """Reads (single-end) or read pairs (paired-end) before and after trimming.
+
+    Only the report of the engine that ran is read. fastp counts R1 and R2 reads
+    together and cutadapt counts pairs; both are reported as pairs (REA-R1-11).
+    """
     root = run.root
     if run.engine == "cutadapt":
         path = root / "logs" / f"{sample.sample_id}.cutadapt_summary.json"
@@ -624,6 +628,10 @@ def _read_counts(run: Run, sample: DetectedSample) -> tuple[int | None, int | No
     summary = json.loads(path.read_text(encoding="utf-8")).get("summary", {})
     before = summary.get("before_filtering", {}).get("total_reads")
     after = summary.get("after_filtering", {}).get("total_reads")
+    if run.engine == "fastp" and sample.status == SampleStatus.paired:
+        # Both mates are kept or dropped together, so the total is always even.
+        before = before // 2 if before is not None else None
+        after = after // 2 if after is not None else None
     return before, after
 
 
@@ -637,10 +645,12 @@ def _output_encoding(run: Run, sample: DetectedSample) -> str:
 def _build_results(run: Run, samples: list[DetectedSample]) -> dict[str, Any]:
     rows = []
     for sample in samples:
+        unit = "read pairs" if sample.status == SampleStatus.paired else "reads"
         row: dict[str, Any] = {
             "sample_id": sample.sample_id,
             "status": sample.status,
             "outcome": "trimmed",
+            "unit": unit,
             "reads_before": None,
             "reads_after": None,
             "retention_percent": None,
@@ -659,7 +669,7 @@ def _build_results(run: Run, samples: list[DetectedSample]) -> dict[str, Any]:
             else:
                 row["output_encoding"] = _output_encoding(run, sample)
             if after == 0:
-                row["note"] = " ".join(filter(None, [row["note"], "No reads passed the filters."]))
+                row["note"] = " ".join(filter(None, [row["note"], f"No {unit} passed the filters."]))
         rows.append(row)
     methods = _methods_text(run, samples) if run.options.generate_methods_text else None
     return {
