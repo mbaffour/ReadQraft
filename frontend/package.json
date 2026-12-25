@@ -1,11 +1,12 @@
 {
   "name": "readqraft-frontend",
-  "version": "0.1.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
+    "test": "node --test tests/options.test.mjs tests/page.test.mjs",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
@@ -15,5 +16,7 @@
     "react-dom": "^19.0.0",
     "lucide-react": "^0.468.0"
   },
-  "devDependencies": {}
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
 }

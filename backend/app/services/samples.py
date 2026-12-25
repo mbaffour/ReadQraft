@@ -1,70 +1,216 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.models.schemas import DetectedSample, SampleStatus
 
-PAIR_PATTERNS = [
-    (re.compile(r"(.+?)(?:_|\.|-)R?1(?:_|\.|-|$)(.*)", re.IGNORECASE), "r1"),
-    (re.compile(r"(.+?)(?:_|\.|-)R?2(?:_|\.|-|$)(.*)", re.IGNORECASE), "r2"),
-    (re.compile(r"(.+?)(?:forward)(.*)", re.IGNORECASE), "r1"),
-    (re.compile(r"(.+?)(?:reverse)(.*)", re.IGNORECASE), "r2"),
-]
+# A mate marker is one of, in this order of preference (REA-R1-03):
+#   1. an explicit R1/R2 token, taking the LAST one in the name, so that in
+#      WT_R1_R2.fastq.gz "R1" is the replicate and "R2" is the mate;
+#   2. the word forward/reverse;
+#   3. a bare 1/2 at the very end of the stem (SRA style: Rep_1.fastq.gz), or
+#      just before a chunk index when the matching 2/1 file is there as well.
+# A bare digit in the middle of a name - run-1_reads.fastq.gz - is NOT a mate
+# marker (RQ-9).
+EXPLICIT_PATTERN = re.compile(r"(?<=[._-])[Rr](?P<mate>[12])(?=[._-]|$)")
+WORD_PATTERN = re.compile(r"forward|reverse", re.IGNORECASE)
+BARE_PATTERN = re.compile(r"(?<=[._-])(?P<mate>[12])(?=(?:[._-]\d{3})?$)")
+# bcl2fastq appends a three-digit chunk index (_001). It is only a chunk index
+# directly after a mate marker: in Phage_001.fastq.gz it is the sample's own
+# number, and dropping it merged whole libraries (REA-R1-02).
+CHUNK_PATTERN = re.compile(r"[._-](?P<chunk>\d{3})$")
+
+FASTQ_SUFFIXES = [".fastq.gz", ".fq.gz", ".fastq", ".fq"]
 
 
-def _strip_fastq_suffix(name: str) -> str:
+@dataclass(frozen=True)
+class ParsedName:
+    """What a FASTQ file name says about the sample it belongs to."""
+
+    filename: str
+    sample: str
+    mate: str | None = None  # "r1", "r2", or None for a single-end name
+    chunk: str | None = None
+    # The name with the mate blanked out. Two files share a template only if
+    # their names are identical apart from the mate.
+    template: str = ""
+
+
+@dataclass
+class _Group:
+    sample: str
+    chunk: str | None
+    files: dict[str, str] = field(default_factory=dict)  # "r1"/"r2"/"single" -> filename
+
+
+def split_fastq_suffix(name: str) -> tuple[str, str]:
     lower = name.lower()
-    for suffix in [".fastq.gz", ".fq.gz", ".fastq", ".fq"]:
+    for suffix in FASTQ_SUFFIXES:
         if lower.endswith(suffix):
-            return name[: -len(suffix)]
-    return name
+            return name[: -len(suffix)], name[-len(suffix) :]
+    return name, ""
 
 
-def _sample_key(filename: str) -> tuple[str, str | None]:
-    stem = _strip_fastq_suffix(Path(filename).name)
-    for pattern, mate in PAIR_PATTERNS:
-        match = pattern.match(stem)
-        if match:
-            sample = (match.group(1) + match.group(2)).strip("_.-")
-            return sample or stem, mate
-    return stem, None
+def split_mate(stem: str) -> tuple[str, str, str] | None:
+    """Split a stem into (before, marker, after) around its mate marker."""
+    for pattern in (EXPLICIT_PATTERN, WORD_PATTERN, BARE_PATTERN):
+        matches = [match for match in pattern.finditer(stem) if match.start() > 0]
+        if matches:
+            last = matches[-1]
+            return stem[: last.start()], last.group(0), stem[last.end() :]
+    return None
+
+
+def mate_of(marker: str) -> str:
+    marker = marker.lower()
+    if marker in {"forward", "reverse"}:
+        return "r1" if marker == "forward" else "r2"
+    return f"r{marker[-1]}"
+
+
+def _blank_mate(marker: str) -> str:
+    """The marker with only the mate removed: R1 and R2 both give 'R#'."""
+    if marker[-1] in "12":
+        return marker[:-1] + "#"
+    return "WORD" if marker.isupper() else "Word" if marker[0].isupper() else "word"
+
+
+def _clean(sample: str) -> str:
+    return sample.strip("_.-")
+
+
+def _parse(filename: str, stems: set[str]) -> ParsedName:
+    stem, suffix = split_fastq_suffix(Path(filename).name)
+    parts = split_mate(stem)
+    if parts:
+        before, marker, after = parts
+        chunk_match = CHUNK_PATTERN.fullmatch(after)
+        if marker in {"1", "2"} and chunk_match:
+            # Plate_1_001 may be plate 1, sample 001. Read it as a mate only if
+            # its partner exists.
+            partner = f"{before}{'2' if marker == '1' else '1'}{after}"
+            if partner not in stems:
+                parts = None
+        if parts:
+            sample = _clean(before.rstrip("._-") + ("" if chunk_match else after))
+            return ParsedName(
+                filename=filename,
+                sample=sample or _clean(stem) or stem,
+                mate=mate_of(marker),
+                chunk=chunk_match.group("chunk") if chunk_match else None,
+                template=f"{before}{_blank_mate(marker)}{after}{suffix}",
+            )
+    return ParsedName(filename=filename, sample=_clean(stem) or stem, template=stem + suffix)
+
+
+def _group(filenames: list[str]) -> list[_Group]:
+    """Put every file in exactly one group; never overwrite a slot."""
+    stems = {split_fastq_suffix(Path(name).name)[0] for name in filenames}
+    parsed = [_parse(name, stems) for name in sorted(filenames)]
+
+    # Files of one library: same sample name, same chunk.
+    families: dict[tuple[str, str | None, bool], list[ParsedName]] = {}
+    for item in parsed:
+        families.setdefault((item.sample, item.chunk, item.mate is None), []).append(item)
+
+    groups: list[_Group] = []
+    for (sample, chunk, single), members in families.items():
+        if single:
+            groups.extend(_Group(sample, None, {"single": item.filename}) for item in members)
+            continue
+        mates = [item.mate for item in members]
+        if len(set(mates)) == len(mates):
+            groups.append(_Group(sample, chunk, {str(item.mate): item.filename for item in members}))
+            continue
+        # Two R1 files claim the same sample (A_R1.fastq.gz and A.R1.fastq.gz):
+        # only names identical apart from the mate are paired.
+        by_template: dict[str, _Group] = {}
+        for item in members:
+            template = item.template
+            while str(item.mate) in by_template.setdefault(template, _Group(sample, chunk)).files:
+                template += "+"
+            by_template[template].files[str(item.mate)] = item.filename
+        groups.extend(by_template.values())
+    return groups
+
+
+def _suffix(group: _Group) -> str:
+    return split_fastq_suffix(next(iter(group.files.values())))[1].lower()
+
+
+def _output_names(sample_id: str, group: _Group) -> set[str]:
+    if "r1" in group.files and "r2" in group.files:
+        return {f"{sample_id}_R1".casefold(), f"{sample_id}_R2".casefold()}
+    return {sample_id.casefold()}
+
+
+def _assign_ids(groups: list[_Group]) -> list[tuple[str, list[str]]]:
+    """A unique id per group. Ids name the output files, so they must also be
+    unique on a case-insensitive disk (REA-R1-17)."""
+    shared: dict[str, list[str]] = {}  # sample name -> file extension of each group
+    for group in groups:
+        shared.setdefault(group.sample.casefold(), []).append(_suffix(group))
+
+    ids: set[str] = set()
+    outputs: set[str] = set()
+    assigned: list[tuple[str, list[str]]] = []
+    for group in groups:
+        siblings = shared[group.sample.casefold()]
+        base = f"{group.sample}_{group.chunk}" if group.chunk and len(siblings) > 1 else group.sample
+        candidates = [base]
+        if _suffix(group) != siblings[0]:
+            candidates.append(base + _suffix(group).replace(".", "_"))
+        candidates.extend(f"{base}_set{index}" for index in range(2, len(groups) + 3))
+        sample_id = next(
+            name
+            for name in candidates
+            if name.casefold() not in ids and not (_output_names(name, group) & outputs)
+        )
+        ids.add(sample_id.casefold())
+        outputs |= _output_names(sample_id, group)
+        notes = []
+        if sample_id != group.sample:
+            notes.append(
+                f"More than one library is called {group.sample}. They are kept separate; "
+                f"{sample_id} is {' and '.join(sorted(group.files.values()))}."
+            )
+        assigned.append((sample_id, notes))
+    return assigned
 
 
 def detect_samples(filenames: list[str]) -> list[DetectedSample]:
-    grouped: dict[str, dict[str, str | None]] = {}
-    warnings: dict[str, list[str]] = {}
-    for filename in sorted(filenames):
-        sample_id, mate = _sample_key(filename)
-        grouped.setdefault(sample_id, {"r1": None, "r2": None, "single": None})
-        warnings.setdefault(sample_id, [])
-        if mate == "r1":
-            if grouped[sample_id]["r1"]:
-                warnings[sample_id].append("Duplicate R1 candidate detected.")
-            grouped[sample_id]["r1"] = filename
-        elif mate == "r2":
-            if grouped[sample_id]["r2"]:
-                warnings[sample_id].append("Duplicate R2 candidate detected.")
-            grouped[sample_id]["r2"] = filename
-        else:
-            grouped[sample_id]["single"] = filename
-
+    """Group file names into samples. Every input file is in exactly one sample."""
+    groups = _group(filenames)
     samples: list[DetectedSample] = []
-    for sample_id, mates in grouped.items():
-        if mates["r1"] and mates["r2"]:
-            status = SampleStatus.paired
-        elif mates["r1"] or mates["r2"]:
-            status = SampleStatus.incomplete
-            warnings[sample_id].append("R2 file missing [paired-end reads require both forward and reverse files]." if mates["r1"] else "R1 file missing [paired-end reads require both forward and reverse files].")
-        else:
+    for group, (sample_id, warnings) in zip(groups, _assign_ids(groups)):
+        r1, r2, single = (group.files.get(slot) for slot in ("r1", "r2", "single"))
+        if single:
             status = SampleStatus.single
-        samples.append(
-            DetectedSample(
-                sample_id=sample_id,
-                r1_file=mates["r1"] or mates["single"],
-                r2_file=mates["r2"],
-                status=status,
-                warnings=warnings[sample_id],
+        elif r1 and r2:
+            status = SampleStatus.paired
+        else:
+            status = SampleStatus.incomplete
+            missing, present = ("R2", "R1") if r1 else ("R1", "R2")
+            warnings.append(
+                f"{missing} file missing [paired-end reads require both forward and reverse files]. "
+                f"This sample will be skipped. Add the matching {missing} file, or, if this is a single-end "
+                f"library, tick 'Analyse files without a mate as single-end' to run the {present} file alone."
             )
+        samples.append(
+            DetectedSample(sample_id=sample_id, r1_file=r1 or single, r2_file=r2, status=status, warnings=warnings)
         )
     return samples
+
+
+def as_single_end(sample: DetectedSample) -> DetectedSample:
+    """A sample whose mate is missing, run on the one file there is (REA-R1-19)."""
+    if sample.status != SampleStatus.incomplete:
+        return sample
+    return DetectedSample(
+        sample_id=sample.sample_id,
+        r1_file=sample.r1_file or sample.r2_file,
+        status=SampleStatus.single,
+        warnings=[f"{sample.r1_file or sample.r2_file} has no mate and is analysed as single-end, as requested."],
+    )

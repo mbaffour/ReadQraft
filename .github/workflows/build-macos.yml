@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+  pull_request:
 
 jobs:
   build:
@@ -17,9 +18,14 @@ jobs:
         with:
           node-version: "22"
       - run: npm install
+      - run: pip install -r backend/requirements.txt
+      # The installers must never be built from a tree whose tests fail (RQ-20).
+      - run: pytest tests
+        env:
+          PYTHONPATH: backend
       - run: npm run tools:install
       - run: npm run tools:package
-      - run: pip install -r backend/requirements.txt pyinstaller
+      - run: pip install pyinstaller
       - run: npm run backend:build
       - run: npm run frontend:build
       - run: npm run desktop:dist

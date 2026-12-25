@@ -28,6 +28,10 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    # UPX is not installed on the CI runners (so this was a silent no-op) and
+    # breaks macOS arm64 code signing when it is present.
+    upx=False,
+    # Kept windowless: the launcher captures the sidecar's stdio to
+    # <userData>/logs/backend.log and shows the tail in its error dialog.
     console=False,
 )

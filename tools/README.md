@@ -5,15 +5,10 @@ ReadQraft supports bundled or system-installed tools.
 Required for real analyses:
 
 - FastQC
-- fastp
+- fastp or Cutadapt
 - MultiQC
 
-Optional advanced engines:
-
-- Cutadapt
-- Trimmomatic
-
-The backend checks availability using safe, fixed version commands. The frontend displays missing tools in a friendly Tool Setup panel. Development mock mode is enabled by default for MVP testing and is recorded in reproducibility metadata.
+The backend checks availability using safe, fixed version commands. The frontend displays missing tools in a friendly Tool Setup panel. Development mock mode is off unless a developer sets `READQRAFT_ALLOW_MOCK_TOOLS=1`.
 
 ## Local Developer Install
 
